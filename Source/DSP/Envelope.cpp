@@ -10,6 +10,7 @@ void Envelope::prepare(double newSampleRate)
     sampleRate = newSampleRate;
     currentValue = 0.0f;
     active = false;
+    attacking = false;
     updateCoefficients();
 }
 
@@ -19,17 +20,44 @@ void Envelope::setDecayTime(float decayMs)
     updateCoefficients();
 }
 
+void Envelope::setAttackTime(float attackMs)
+{
+    attackSamples = static_cast<float>(attackMs * 0.001 * sampleRate);
+}
+
 void Envelope::trigger(float velocity)
 {
     targetVelocity = velocity;
-    currentValue = velocity;
     active = true;
+
+    if (attackSamples >= 1.0f && velocity > currentValue)
+    {
+        // Short ramp from wherever we are - avoids the click of an instant jump
+        attacking = true;
+        attackStep = (velocity - currentValue) / attackSamples;
+    }
+    else
+    {
+        attacking = false;
+        currentValue = velocity;
+    }
 }
 
 float Envelope::process()
 {
     if (!active)
         return 0.0f;
+
+    if (attacking)
+    {
+        currentValue += attackStep;
+        if (currentValue >= targetVelocity)
+        {
+            currentValue = targetVelocity;
+            attacking = false;
+        }
+        return currentValue;
+    }
 
     float output = currentValue;
 

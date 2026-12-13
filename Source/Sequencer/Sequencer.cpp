@@ -23,11 +23,14 @@ void Sequencer::reset()
 {
     currentStep = 0;
     sampleCounter = 0.0;
+    pingPongDir = 1;
+    lastHostTick = -1;
 }
 
 void Sequencer::setTempo(float bpm)
 {
-    tempo = std::clamp(bpm, 30.0f, 300.0f);
+    // Wide range so the 1/4x..4x multipliers work at any base tempo
+    tempo = std::clamp(bpm, 5.0f, 1200.0f);
     updateTiming();
 }
 
@@ -64,15 +67,16 @@ void Sequencer::setStepRingMod(int step, float amount)
 void Sequencer::setStepDelayPitch(int step, float semitones)
 {
     if (step >= 0 && step < NUM_STEPS)
-        stepDelayPitch[step] = std::clamp(semitones, -24.0f, 24.0f);
+        stepDelayPitch[step] = std::clamp(semitones, -24.0f, 48.0f);  // matches parameter range
 }
 
 void Sequencer::setRunning(bool shouldRun)
 {
     if (shouldRun && !running)
     {
-        // Starting - reset to beginning
+        // Starting - reset to beginning and fire step 1 immediately
         reset();
+        pendingStartTrigger = true;
     }
     running = shouldRun;
 }
@@ -87,7 +91,7 @@ void Sequencer::setDirection(int dir)
     direction = std::clamp(dir, 0, 2);
 }
 
-void Sequencer::advanceStep()
+void Sequencer::stepForward()
 {
     if (direction == 0)  // Forward
     {
@@ -111,7 +115,19 @@ void Sequencer::advanceStep()
             pingPongDir = 1;
         }
     }
+}
+
+void Sequencer::advanceStep()
+{
+    stepForward();
     sampleCounter = 0.0;
+}
+
+double Sequencer::onBeatFraction() const
+{
+    // Fraction of a two-step pair taken by the on-beat step.
+    // swing 0.5 = straight (0.5), swing 1.0 = 0.75 (heavy shuffle), swing 0 = 0.25
+    return 0.5 + (swing - 0.5) * 0.5;
 }
 
 bool Sequencer::process()
@@ -119,62 +135,59 @@ bool Sequencer::process()
     if (!running)
         return false;
 
-    bool triggered = false;
+    if (pendingStartTrigger)
+    {
+        pendingStartTrigger = false;
+        sampleCounter = 0.0;
+        return true;  // step 1 sounds as soon as the sequencer starts
+    }
 
-    // Check if we need to advance to the next step
     sampleCounter += 1.0;
 
-    // Calculate swing-adjusted step length
-    // Swing delays odd steps (off-beats): swing=0.5 means no swing
-    // swing=0.75 means off-beats are delayed by 50% of step length
-    double currentStepLength = samplesPerStep;
-    bool isOffBeat = (currentStep % 2) == 1;
-
-    if (isOffBeat)
-    {
-        // Off-beat: adjust timing based on swing
-        // swing 0.5 = normal, swing 1.0 = maximum delay (triplet feel)
-        double swingOffset = (swing - 0.5) * 2.0;  // -1 to +1
-        currentStepLength = samplesPerStep * (1.0 + swingOffset * 0.5);
-    }
-    else
-    {
-        // On-beat: compensate for swing
-        double swingOffset = (swing - 0.5) * 2.0;
-        currentStepLength = samplesPerStep * (1.0 - swingOffset * 0.5);
-    }
+    // Swing: on-beat steps get longer and off-beat steps shorter, so the
+    // off-beat lands late (classic shuffle). Pair length is unchanged.
+    const bool isOffBeat = (currentStep % 2) == 1;
+    const double onFrac = onBeatFraction();
+    const double currentStepLength = samplesPerStep * 2.0 * (isOffBeat ? (1.0 - onFrac) : onFrac);
 
     if (sampleCounter >= currentStepLength)
     {
         sampleCounter -= currentStepLength;
-
-        // Advance step based on direction
-        if (direction == 0)  // Forward
-        {
-            currentStep = (currentStep + 1) % NUM_STEPS;
-        }
-        else if (direction == 1)  // Backward
-        {
-            currentStep = (currentStep - 1 + NUM_STEPS) % NUM_STEPS;
-        }
-        else  // Pingpong
-        {
-            currentStep += pingPongDir;
-            if (currentStep >= NUM_STEPS - 1)
-            {
-                currentStep = NUM_STEPS - 1;
-                pingPongDir = -1;
-            }
-            else if (currentStep <= 0)
-            {
-                currentStep = 0;
-                pingPongDir = 1;
-            }
-        }
-        triggered = true;
+        stepForward();
+        return true;
     }
 
-    return triggered;
+    return false;
+}
+
+bool Sequencer::processHost(double stepPosition)
+{
+    if (!running)
+        return false;
+
+    // Convert the host's position (in steps) into a swung tick index
+    const double pairPos = stepPosition * 0.5;
+    const double pairIndex = std::floor(pairPos);
+    const double frac = pairPos - pairIndex;
+    const long long tick = static_cast<long long>(pairIndex) * 2 + (frac >= onBeatFraction() ? 1 : 0);
+
+    if (tick == lastHostTick)
+        return false;
+
+    const bool firstTick = (lastHostTick < 0);
+    lastHostTick = tick;
+    pendingStartTrigger = false;
+
+    if (direction == 0)
+    {
+        // Forward: lock the step to the host bar position
+        currentStep = static_cast<int>(((tick % NUM_STEPS) + NUM_STEPS) % NUM_STEPS);
+    }
+    else if (!firstTick)
+    {
+        stepForward();
+    }
+    return true;
 }
 
 float Sequencer::getCurrentPitchMultiplier() const

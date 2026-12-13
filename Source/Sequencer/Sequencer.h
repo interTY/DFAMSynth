@@ -51,8 +51,12 @@ public:
     // Manually advance to next step
     void advanceStep();
 
-    // Process one sample. Returns true if a new step was triggered this sample.
+    // Process one sample (free-running). Returns true if a new step was triggered this sample.
     bool process();
+
+    // Process one sample locked to the host. stepPosition = host PPQ * steps-per-beat.
+    // Returns true if a new step was triggered this sample.
+    bool processHost(double stepPosition);
 
     // Get the current step's pitch multiplier (for oscillator frequency)
     float getCurrentPitchMultiplier() const;
@@ -82,6 +86,11 @@ private:
     float swing = 0.5f;            // 0-1, where 0.5 = no swing
     int direction = 0;             // 0=forward, 1=backward, 2=pingpong
     int pingPongDir = 1;           // 1=forward, -1=backward (for pingpong mode)
+    bool pendingStartTrigger = false;
+    long long lastHostTick = -1;
+
+    void stepForward();
+    double onBeatFraction() const;
 
     std::array<float, NUM_STEPS> stepPitch = {};      // semitones
     std::array<float, NUM_STEPS> stepVelocity = {};   // 0-1

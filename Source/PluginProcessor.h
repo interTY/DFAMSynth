@@ -52,8 +52,14 @@ public:
     juce::Array<juce::File> presetFiles;
 
     // For UI to display current step
-    int getCurrentSequencerStep() const { return sequencer.getCurrentStep(); }
-    bool isSequencerRunning() const { return sequencer.isRunning(); }
+    // (atomics: read from the message thread, written by the audio thread)
+    int getCurrentSequencerStep() const { return uiStep.load(); }
+    bool isSequencerRunning() const { return uiRunning.load(); }
+    int getStepTriggerCount() const { return uiTriggerCount.load(); }
+
+    // Oscilloscope: lock-free ring buffer of the mono output
+    static constexpr int scopeSize = 4096;
+    void copyScope(float* dest, int numSamples) const;
 
     // Manual trigger and advance (called from UI)
     void triggerManual() { manualTrigger.store(true); }
@@ -91,6 +97,28 @@ private:
     // Ring modulator oscillator
     double ringModPhase = 0.0;
     double ringModPhaseInc = 0.0;
+
+    // UI-facing state
+    std::atomic<int> uiStep { 0 };
+    std::atomic<bool> uiRunning { false };
+    std::atomic<int> uiTriggerCount { 0 };
+    std::array<float, scopeSize> scopeBuffer {};
+    std::atomic<int> scopeWritePos { 0 };
+
+    // Audio-thread random state (was function-level statics + rand(): shared
+    // between plugin instances and not real-time safe)
+    juce::Random audioRng;
+    float lfoShValue = 0.0f;
+    float lfoLastPhase = 0.0f;
+    float randomModValue = 0.0f;
+    int randomCounter = 0;
+
+    // Pre-allocated reverb work buffers (no heap allocation in processBlock)
+    std::vector<float> reverbWetL, reverbWetR;
+
+    // De-zippered per-sample values
+    float smoothedPan = 0.0f;
+    float smoothedLevel = 0.8f;
 
     // Manual trigger/advance flags
     std::atomic<bool> manualTrigger { false };

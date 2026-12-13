@@ -30,6 +30,7 @@ private:
 
     // For highpass
     float lastInput = 0.0f;
+    float stageOut[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
     // Coefficients
     float g = 0.0f;  // cutoff coefficient

@@ -95,6 +95,77 @@ DFAMSynthAudioProcessor::~DFAMSynthAudioProcessor()
 {
 }
 
+namespace
+{
+    // Human-readable parameter text, used by the host and by the editor.
+    enum class Fmt { Ms, Semis, Hz, HzFine, Percent, Bipolar, Seconds, Bpm, Pan, Wave };
+
+    juce::String formatValue(Fmt f, float v)
+    {
+        switch (f)
+        {
+            case Fmt::Ms:      return v >= 1000.0f ? juce::String(v / 1000.0f, 2) + " s" : juce::String(juce::roundToInt(v)) + " ms";
+            case Fmt::Seconds: return v >= 1.0f ? juce::String(v, 2) + " s" : juce::String(v * 1000.0f, v < 0.01f ? 1 : 0) + " ms";
+            case Fmt::Semis:
+            {
+                const bool whole = std::abs(v - std::round(v)) < 0.05f;
+                auto t = whole ? juce::String(juce::roundToInt(v)) : juce::String(v, 1);
+                return (v > 0.04f ? "+" : "") + t + " st";
+            }
+            case Fmt::Hz:      return v >= 1000.0f ? juce::String(v / 1000.0f, v >= 10000.0f ? 1 : 2) + " kHz" : juce::String(juce::roundToInt(v)) + " Hz";
+            case Fmt::HzFine:  return juce::String(v, v < 10.0f ? 2 : 1) + " Hz";
+            case Fmt::Percent: return juce::String(juce::roundToInt(v * 100.0f)) + "%";
+            case Fmt::Bipolar:
+            {
+                const int pc = juce::roundToInt(v * 100.0f);
+                return (pc > 0 ? "+" : "") + juce::String(pc) + "%";
+            }
+            case Fmt::Bpm:     return juce::String(v, 1);
+            case Fmt::Pan:
+            {
+                const int pc = juce::roundToInt(std::abs(v) * 100.0f);
+                return pc == 0 ? juce::String("C") : (v < 0 ? "L" : "R") + juce::String(pc);
+            }
+            case Fmt::Wave:
+            {
+                // Morph: sine (0) -> triangle (0.33) -> square (0.66) -> chaos (1)
+                static const char* shapes[] = { "Sine", "Tri", "Square", "Chaos" };
+                const float pos = v / 0.33f;
+                const int lo = juce::jlimit(0, 3, static_cast<int>(std::floor(pos)));
+                const float frac = pos - static_cast<float>(lo);
+                if (lo >= 3 || frac < 0.08f) return shapes[lo];
+                if (frac > 0.92f) return shapes[lo + 1];
+                return juce::String(shapes[lo]) + ">" + shapes[lo + 1];
+            }
+        }
+        return juce::String(v);
+    }
+
+    float parseValue(Fmt f, const juce::String& text)
+    {
+        auto t = text.trim();
+        if (f == Fmt::Pan)
+        {
+            if (t.startsWithIgnoreCase("L")) return -t.substring(1).getFloatValue() / 100.0f;
+            if (t.startsWithIgnoreCase("R")) return t.substring(1).getFloatValue() / 100.0f;
+            return 0.0f;
+        }
+        float v = t.getFloatValue();
+        if (f == Fmt::Percent || f == Fmt::Bipolar) return v / 100.0f;
+        if ((f == Fmt::Hz || f == Fmt::HzFine) && t.containsIgnoreCase("k")) return v * 1000.0f;
+        if (f == Fmt::Ms && t.endsWithIgnoreCase(" s")) return v * 1000.0f;
+        if (f == Fmt::Seconds && t.containsIgnoreCase("ms")) return v / 1000.0f;
+        return v;
+    }
+
+    juce::AudioParameterFloatAttributes floatAttr(Fmt f)
+    {
+        return juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction([f](float v, int) { return formatValue(f, v); })
+            .withValueFromStringFunction([f](const juce::String& t) { return parseValue(f, t); });
+    }
+}
+
 juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::createParameterLayout()
 {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
@@ -103,7 +174,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vcoDecay", 1), "VCO Decay",
-        juce::NormalisableRange<float>(10.0f, 2000.0f, 1.0f, 0.4f), 200.0f, "ms"));
+        juce::NormalisableRange<float>(10.0f, 2000.0f, 1.0f, 0.4f), 200.0f, floatAttr(Fmt::Ms)));
 
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID("seqPitchMod", 1), "Seq Pitch Mod",
@@ -111,132 +182,132 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vco1EgAmt", 1), "VCO1 EG Amount",
-        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f));
+        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Bipolar)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vco1Freq", 1), "VCO1 Pitch",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, "st")); // C2 = 0, +/-2 octaves
+        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, floatAttr(Fmt::Semis))); // C2 = 0, +/-2 octaves
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vco1Wave", 1), "VCO1 Wave",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.33f)); // 0=sine, 0.33=tri, 0.66=sq, 1=chaos
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.33f, floatAttr(Fmt::Wave))); // 0=sine, 0.33=tri, 0.66=sq, 1=chaos
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vco1Level", 1), "VCO1 Level",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f));
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f, floatAttr(Fmt::Percent)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("subLevel", 1), "Sub Level",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f));
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f, floatAttr(Fmt::Percent)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("noiseLevel", 1), "Noise Level",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f));
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f, floatAttr(Fmt::Percent)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("filterCutoff", 1), "Filter Cutoff",
-        juce::NormalisableRange<float>(20.0f, 20000.0f, 0.1f, 0.25f), 1000.0f, "Hz"));
+        juce::NormalisableRange<float>(20.0f, 20000.0f, 0.1f, 0.25f), 1000.0f, floatAttr(Fmt::Hz)));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("filterMode", 1), "Filter HP/LP", false)); // false=LP, true=HP
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("filterRes", 1), "Filter Resonance",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.2f));
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.2f, floatAttr(Fmt::Percent)));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("vcaEgMode", 1), "VCA EG Fast/Slow", false)); // false=fast, true=slow
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vcaLevel", 1), "Volume",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.8f));
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.8f, floatAttr(Fmt::Percent)));
 
     // ===== ROW 2: FM AMOUNT, HARD SYNC, VCO2 EG AMT, VCO2 FREQ, VCO2 WAVE, VCO2 LEVEL, VCF DECAY, VCF EG AMT, NOISE/VCF MOD, VCA DECAY =====
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("fmAmount", 1), "1-2 FM Amount",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f));
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f, floatAttr(Fmt::Percent)));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("hardSync", 1), "Hard Sync", false));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vco2EgAmt", 1), "VCO2 EG Amount",
-        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f));
+        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Bipolar)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vco2Freq", 1), "VCO2 Pitch",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, "st")); // C2 = 0, +/-2 octaves
+        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, floatAttr(Fmt::Semis))); // C2 = 0, +/-2 octaves
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vco2Wave", 1), "VCO2 Wave",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.33f)); // 0=sine, 0.33=tri, 0.66=sq, 1=chaos
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.33f, floatAttr(Fmt::Wave))); // 0=sine, 0.33=tri, 0.66=sq, 1=chaos
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vco2Level", 1), "VCO2 Level",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f));
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f, floatAttr(Fmt::Percent)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("filterDecay", 1), "VCF Decay",
-        juce::NormalisableRange<float>(10.0f, 2000.0f, 1.0f, 0.4f), 200.0f, "ms"));
+        juce::NormalisableRange<float>(10.0f, 2000.0f, 1.0f, 0.4f), 200.0f, floatAttr(Fmt::Ms)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("filterEnvAmt", 1), "VCF EG Amount",
-        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.5f));
+        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.5f, floatAttr(Fmt::Bipolar)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("noiseVcfMod", 1), "Noise/VCF Mod",
-        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f));
+        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Bipolar)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vcaDecay", 1), "VCA Decay",
-        juce::NormalisableRange<float>(10.0f, 2000.0f, 1.0f, 0.4f), 200.0f, "ms"));
+        juce::NormalisableRange<float>(10.0f, 2000.0f, 1.0f, 0.4f), 200.0f, floatAttr(Fmt::Ms)));
 
     // ===== DELAY =====
     // Very short minimum for Karplus-Strong (0.0001s = 0.1ms = 10kHz)
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("delayTime", 1), "Delay Time",
-        juce::NormalisableRange<float>(0.0f, 2.0f, 0.0001f, 0.25f), 0.0f, "s"));
+        juce::NormalisableRange<float>(0.0f, 2.0f, 0.0001f, 0.25f), 0.0f, floatAttr(Fmt::Seconds)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("delayFeedback", 1), "Delay Feedback",
-        juce::NormalisableRange<float>(0.0f, 0.95f, 0.01f), 0.3f));
+        juce::NormalisableRange<float>(0.0f, 0.95f, 0.01f), 0.3f, floatAttr(Fmt::Percent)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("delayFilter", 1), "Delay Filter",
-        juce::NormalisableRange<float>(200.0f, 20000.0f, 1.0f, 0.3f), 8000.0f, "Hz"));
+        juce::NormalisableRange<float>(200.0f, 20000.0f, 1.0f, 0.3f), 8000.0f, floatAttr(Fmt::Hz)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("delayMix", 1), "Delay Mix",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f));
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f, floatAttr(Fmt::Percent)));
 
     // ===== REVERB =====
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("reverbDecay", 1), "Reverb Decay",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f));
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f, floatAttr(Fmt::Percent)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("reverbFilter", 1), "Reverb Filter",
-        juce::NormalisableRange<float>(200.0f, 20000.0f, 1.0f, 0.3f), 8000.0f, "Hz"));
+        juce::NormalisableRange<float>(200.0f, 20000.0f, 1.0f, 0.3f), 8000.0f, floatAttr(Fmt::Hz)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("reverbMix", 1), "Reverb Mix",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f));
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f, floatAttr(Fmt::Percent)));
 
     // ===== RING MODULATOR =====
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("ringModFreq", 1), "Ring Mod Freq",
-        juce::NormalisableRange<float>(1.0f, 5000.0f, 1.0f, 0.3f), 440.0f, "Hz"));
+        juce::NormalisableRange<float>(1.0f, 5000.0f, 1.0f, 0.3f), 440.0f, floatAttr(Fmt::Hz)));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("ringModMix", 1), "Ring Mod Mix",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f));
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f, floatAttr(Fmt::Percent)));
 
     // ===== SEQUENCER =====
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("tempo", 1), "Tempo",
-        juce::NormalisableRange<float>(30.0f, 300.0f, 0.1f), 120.0f, "BPM"));
+        juce::NormalisableRange<float>(30.0f, 300.0f, 0.1f), 120.0f, floatAttr(Fmt::Bpm)));
 
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID("tempoMult", 1), "Tempo Multiplier",
@@ -244,7 +315,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("swing", 1), "Swing",
-        juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f));
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f, floatAttr(Fmt::Percent)));
 
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID("seqDirection", 1), "Seq Direction",
@@ -259,7 +330,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
     // Glide/Portamento: 0 = instant (glide), 1 = very slow (drone)
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("glide", 1), "Glide",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Percent)));
 
     // Drone mode: when ON, envelopes don't retrigger on each step
     params.push_back(std::make_unique<juce::AudioParameterBool>(
@@ -275,28 +346,28 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
         juce::String num = juce::String(i + 1);
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("seqPitch" + num, 1), "Step " + num + " Pitch",
-            juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, "st"));
+        juce::ParameterID("seqPitch" + num, 1), "Step " + num + " Pitch",
+        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, floatAttr(Fmt::Semis)));
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("seqVel" + num, 1), "Step " + num + " Velocity",
-            juce::NormalisableRange<float>(0.0f, 1.0f), 0.8f));
+        juce::ParameterID("seqVel" + num, 1), "Step " + num + " Velocity",
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.8f, floatAttr(Fmt::Percent)));
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("seqPan" + num, 1), "Step " + num + " Pan",
-            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f));
+        juce::ParameterID("seqPan" + num, 1), "Step " + num + " Pan",
+        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Pan)));
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("seqWave_" + num, 1), "Step " + num + " Wave",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.33f)); // default triangle
+        juce::ParameterID("seqWave_" + num, 1), "Step " + num + " Wave",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.33f, floatAttr(Fmt::Percent))); // default triangle
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("seqRingMod_" + num, 1), "Step " + num + " Ring Mod",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.5f)); // default middle
+        juce::ParameterID("seqRingMod_" + num, 1), "Step " + num + " Ring Mod",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.5f, floatAttr(Fmt::Percent))); // default middle
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("seqDelayPitch_" + num, 1), "Step " + num + " Delay Pitch",
-            juce::NormalisableRange<float>(-24.0f, 48.0f, 0.1f), 0.0f, "st")); // Karplus-Strong tuning (extended for faster delays)
+        juce::ParameterID("seqDelayPitch_" + num, 1), "Step " + num + " Delay Pitch",
+        juce::NormalisableRange<float>(-24.0f, 48.0f, 0.1f), 0.0f, floatAttr(Fmt::Semis))); // Karplus-Strong tuning (extended for faster delays)
     }
 
     // ===== SCALE QUANTIZATION =====
@@ -313,7 +384,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
     // LFO controls
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("lfoRate", 1), "LFO Rate",
-        juce::NormalisableRange<float>(0.1f, 20.0f, 0.01f, 0.4f), 1.0f, "Hz"));
+        juce::NormalisableRange<float>(0.1f, 20.0f, 0.01f, 0.4f), 1.0f, floatAttr(Fmt::HzFine)));
 
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID("lfoWave", 1), "LFO Wave",
@@ -335,11 +406,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
 
         params.push_back(std::make_unique<juce::AudioParameterChoice>(
             juce::ParameterID("modDst" + num, 1), "Mod Slot " + num + " Dest",
-            juce::StringArray("OFF", "Flt Cut", "Flt Res", "VCO1 Pitch", "VCO2 Pitch", "Ring Freq", "Pan", "VCO1 Lvl", "VCO2 Lvl", "VCA Decay", "Noise VCF", "VCF Decay", "FM Amt"), 0));
+            // index 11 modulates the VCF EG *amount* (it was mislabelled "VCF Decay")
+            juce::StringArray("OFF", "Flt Cut", "Flt Res", "VCO1 Pitch", "VCO2 Pitch", "Ring Freq", "Pan", "VCO1 Lvl", "VCO2 Lvl", "VCA Decay", "Noise VCF", "VCF EG Amt", "FM Amt"), 0));
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("modAmt" + num, 1), "Mod Slot " + num + " Amount",
-            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f));
+        juce::ParameterID("modAmt" + num, 1), "Mod Slot " + num + " Amount",
+        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Bipolar)));
     }
 
     return { params.begin(), params.end() };
@@ -353,14 +425,14 @@ const juce::String DFAMSynthAudioProcessor::getName() const
 bool DFAMSynthAudioProcessor::acceptsMidi() const { return true; }
 bool DFAMSynthAudioProcessor::producesMidi() const { return false; }
 bool DFAMSynthAudioProcessor::isMidiEffect() const { return false; }
-double DFAMSynthAudioProcessor::getTailLengthSeconds() const { return 0.0; }
+double DFAMSynthAudioProcessor::getTailLengthSeconds() const { return 8.0; }  // delay + reverb tails
 int DFAMSynthAudioProcessor::getNumPrograms() { return 1; }
 int DFAMSynthAudioProcessor::getCurrentProgram() { return 0; }
 void DFAMSynthAudioProcessor::setCurrentProgram(int) {}
 const juce::String DFAMSynthAudioProcessor::getProgramName(int) { return {}; }
 void DFAMSynthAudioProcessor::changeProgramName(int, const juce::String&) {}
 
-void DFAMSynthAudioProcessor::prepareToPlay(double sampleRate, int /*samplesPerBlock*/)
+void DFAMSynthAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
 
@@ -372,21 +444,40 @@ void DFAMSynthAudioProcessor::prepareToPlay(double sampleRate, int /*samplesPerB
     pitchEnv.prepare(sampleRate);
     filterEnv.prepare(sampleRate);
     vcaEnv.prepare(sampleRate);
+    vcaEnv.setAttackTime(1.5f);  // tiny ramp: kills the retrigger click, keeps the punch
     sequencer.prepare(sampleRate);
 
-    // Initialize delay buffer (max 2 seconds)
-    delayBufferSize = static_cast<int>(sampleRate * 2.0);
-    delayBuffer.resize(delayBufferSize, 0.0f);
+    // Initialize delay buffer (max 2 s of delay + up to 1/C2 of Karplus-Strong period)
+    // assign() (not resize) so a re-prepare also clears old audio out of the buffer
+    delayBufferSize = static_cast<int>(sampleRate * 2.1) + 4;
+    delayBuffer.assign(static_cast<size_t>(delayBufferSize), 0.0f);
     delayWritePos = 0;
+    delayFilterState = 0.0f;
 
     // Initialize reverb
     reverb.setSampleRate(sampleRate);
+    reverb.reset();
 
     // Initialize reverb pre-delay buffer (max 100ms)
     reverbPreDelaySize = static_cast<int>(sampleRate * 0.1);
-    reverbPreDelayL.resize(reverbPreDelaySize, 0.0f);
-    reverbPreDelayR.resize(reverbPreDelaySize, 0.0f);
+    reverbPreDelayL.assign(static_cast<size_t>(reverbPreDelaySize), 0.0f);
+    reverbPreDelayR.assign(static_cast<size_t>(reverbPreDelaySize), 0.0f);
     reverbPreDelayWritePos = 0;
+
+    reverbWetL.assign(static_cast<size_t>(juce::jmax(512, samplesPerBlock)), 0.0f);
+    reverbWetR.assign(static_cast<size_t>(juce::jmax(512, samplesPerBlock)), 0.0f);
+    reverbFilterStateL = reverbFilterStateR = 0.0f;
+
+    smoothedLevel = vcaLevelParam->load();
+    smoothedPan = 0.0f;
+}
+
+void DFAMSynthAudioProcessor::copyScope(float* dest, int numSamples) const
+{
+    numSamples = juce::jmin(numSamples, scopeSize);
+    const int end = scopeWritePos.load(std::memory_order_acquire);
+    for (int i = 0; i < numSamples; ++i)
+        dest[i] = scopeBuffer[static_cast<size_t>((end - numSamples + i + scopeSize) % scopeSize)];
 }
 
 void DFAMSynthAudioProcessor::releaseResources()
@@ -432,12 +523,10 @@ float DFAMSynthAudioProcessor::generateLFO(float waveform)
 
         case 5:  // Sample & Hold (random value held until next cycle)
         {
-            static float shValue = 0.0f;
-            static float lastPhase = 0.0f;
-            if (phase < lastPhase)  // Phase wrapped, new random value
-                shValue = (static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f;
-            lastPhase = phase;
-            return shValue;
+            if (phase < lfoLastPhase)  // Phase wrapped, new random value
+                lfoShValue = audioRng.nextFloat() * 2.0f - 1.0f;
+            lfoLastPhase = phase;
+            return lfoShValue;
         }
 
         default:
@@ -535,28 +624,19 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // Process MIDI messages
     keyboardState.processNextMidiBuffer(midiMessages, 0, buffer.getNumSamples(), true);
 
+    // Collect note events with their sample positions; they are applied
+    // sample-accurately inside the render loop (was: once per block).
+    struct NoteEvent { int pos; bool on; int note; float vel; };
+    std::array<NoteEvent, 128> noteEvents;
+    int numNoteEvents = 0;
     for (const auto metadata : midiMessages)
     {
-        auto message = metadata.getMessage();
-
-        if (message.isNoteOn())
-        {
-            lastMidiNote = message.getNoteNumber();
-            midiNoteActive = true;
-            // Convert MIDI note to pitch offset from C2 (MIDI note 36)
-            // C2 = 36, so offset = noteNumber - 36
-            midiNotePitch = static_cast<float>(lastMidiNote - 36);
-        }
-        else if (message.isNoteOff())
-        {
-            // When MIDI hold is active, ignore note-offs
-            bool holdActive = midiHoldParam->load() > 0.5f;
-            if (!holdActive && message.getNoteNumber() == lastMidiNote)
-            {
-                midiNoteActive = false;
-            }
-        }
+        const auto& message = metadata.getMessage();
+        if (numNoteEvents < static_cast<int>(noteEvents.size()) && (message.isNoteOn() || message.isNoteOff()))
+            noteEvents[static_cast<size_t>(numNoteEvents++)] = { metadata.samplePosition, message.isNoteOn(),
+                                                                 message.getNoteNumber(), message.getFloatVelocity() };
     }
+    int nextNoteEvent = 0;
 
     // Read all parameters
     float vcoDecay = vcoDecayParam->load();
@@ -594,7 +674,10 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     bool seqRun = seqRunParam->load() > 0.5f;
     bool hostSync = hostSyncParam->load() > 0.5f;
 
-    // Host sync - override tempo and transport with DAW values
+    // Host sync - override tempo and transport with DAW values, and lock the
+    // step grid to the host's musical position (was: free-running, drifting)
+    bool hostLocked = false;
+    double hostPpq = 0.0;
     if (hostSync)
     {
         if (auto* playHead = getPlayHead())
@@ -606,16 +689,23 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                     tempo = static_cast<float>(*posInfo->getBpm());
 
                 // Sync transport to host (play/stop)
-                if (posInfo->getIsPlaying())
-                    seqRun = true;
-                else
-                    seqRun = false;
+                seqRun = posInfo->getIsPlaying();
+
+                if (seqRun && posInfo->getPpqPosition().hasValue())
+                {
+                    hostLocked = true;
+                    hostPpq = *posInfo->getPpqPosition();
+                }
             }
         }
     }
 
     // Apply tempo multiplier AFTER host sync so it works in both modes
-    tempo *= tempoMultipliers[tempoMultIdx];
+    tempoMultIdx = juce::jlimit(0, 4, tempoMultIdx);
+    const float tempoMult = tempoMultipliers[tempoMultIdx];
+    tempo *= tempoMult;
+    const double stepsPerBeat = 2.0 * tempoMult;  // 8th-note steps
+    const double ppqPerSample = (tempo / tempoMult) / 60.0 / currentSampleRate;
 
     // Ring modulator parameters
     float ringModFreq = ringModFreqParam->load();
@@ -701,11 +791,10 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     }
 
     // Convert semitone pitch to Hz (C2 = 65.41 Hz as base)
+    // (MIDI pitch is added per sample below, as pitch modulation)
     const float c2Hz = 65.41f;
-    // Add MIDI pitch offset to VCO frequencies (when MIDI note is active)
-    float midiPitchOffset = midiNoteActive ? midiNotePitch : 0.0f;
-    float vco1FreqHz = c2Hz * std::pow(2.0f, (vco1Freq + midiPitchOffset) / 12.0f);
-    float vco2FreqHz = c2Hz * std::pow(2.0f, (vco2Freq + midiPitchOffset) / 12.0f);
+    float vco1FreqHz = c2Hz * std::pow(2.0f, vco1Freq / 12.0f);
+    float vco2FreqHz = c2Hz * std::pow(2.0f, vco2Freq / 12.0f);
 
     // Set up oscillators (waveform set per-step in the loop)
     vco1.setFrequency(vco1FreqHz);
@@ -741,10 +830,39 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     auto* leftChannel = buffer.getWritePointer(0);
     auto* rightChannel = totalNumOutputChannels > 1 ? buffer.getWritePointer(1) : nullptr;
 
+    const bool droneOn = droneParam->load() > 0.5f;
+    const bool holdActive = midiHoldParam->load() > 0.5f;
+    const float smoothCoeff = 1.0f - std::exp(-1.0f / (0.005f * static_cast<float>(currentSampleRate)));  // ~5 ms
+
     for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
     {
+        // MIDI notes at their exact sample position
+        bool midiTrigger = false;
+        float midiTriggerVel = 1.0f;
+        while (nextNoteEvent < numNoteEvents && noteEvents[static_cast<size_t>(nextNoteEvent)].pos <= sample)
+        {
+            const auto& ev = noteEvents[static_cast<size_t>(nextNoteEvent++)];
+            if (ev.on)
+            {
+                lastMidiNote = ev.note;
+                midiNoteActive = true;
+                // Pitch offset from C2 (MIDI note 36)
+                midiNotePitch = static_cast<float>(lastMidiNote - 36);
+                midiTrigger = true;
+                midiTriggerVel = ev.vel;
+            }
+            else if (!holdActive && ev.note == lastMidiNote)
+            {
+                midiNoteActive = false;
+            }
+        }
+        const float midiPitchOffset = midiNoteActive ? midiNotePitch : 0.0f;
+
         // Process sequencer
-        bool stepTrigger = sequencer.process();
+        bool stepTrigger = hostLocked ? sequencer.processHost((hostPpq + sample * ppqPerSample) * stepsPerBeat)
+                                      : sequencer.process();
+        if (stepTrigger)
+            uiTriggerCount.fetch_add(1, std::memory_order_relaxed);
 
         // Handle manual advance (only on first sample of block)
         if (sample == 0 && doManualAdvance)
@@ -759,18 +877,20 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             stepTrigger = true;
         }
 
-        if (stepTrigger)
+        if (stepTrigger && !droneOn)  // drone: envelopes don't retrigger
         {
-            // In drone mode, don't retrigger envelopes - sound continues smoothly
-            bool droneMode = droneParam->load() > 0.5f;
-            if (!droneMode)
-            {
-                // Trigger all envelopes
-                float velocity = sequencer.getCurrentVelocity();
-                pitchEnv.trigger(velocity);
-                filterEnv.trigger(velocity);
-                vcaEnv.trigger(velocity);
-            }
+            float velocity = sequencer.getCurrentVelocity();
+            pitchEnv.trigger(velocity);
+            filterEnv.trigger(velocity);
+            vcaEnv.trigger(velocity);
+        }
+        else if (midiTrigger && !droneOn && !sequencer.isRunning())
+        {
+            // Sequencer stopped: MIDI notes / the on-screen keyboard play the voice
+            // directly (previously they only shifted pitch, so nothing sounded)
+            pitchEnv.trigger(midiTriggerVel);
+            filterEnv.trigger(midiTriggerVel);
+            vcaEnv.trigger(midiTriggerVel);
         }
 
         // Get envelope values
@@ -801,12 +921,10 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         // Current velocity from sequencer (for velocity mod source)
         float currentVelocity = sequencer.getCurrentVelocity();
 
-        // Random value for random mod source (regenerated per-sample for variation)
-        static float randomModValue = 0.0f;
-        static int randomCounter = 0;
-        if (++randomCounter > static_cast<int>(currentSampleRate / 50.0))  // ~50Hz update
+        // Random mod source, ~50 Hz update
+        if (++randomCounter > static_cast<int>(currentSampleRate / 50.0))
         {
-            randomModValue = (static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f;
+            randomModValue = audioRng.nextFloat() * 2.0f - 1.0f;
             randomCounter = 0;
         }
 
@@ -819,12 +937,15 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             float srcValue = 0.0f;
             switch (modSrc[slot])
             {
-                case 1: srcValue = lfoValue; break;           // LFO
-                case 2: srcValue = pitchEnvValue * 2.0f - 1.0f; break;  // Pitch Env (0-1 -> -1 to +1)
-                case 3: srcValue = filterEnvValue * 2.0f - 1.0f; break; // Filter Env
-                case 4: srcValue = vcaEnvValue * 2.0f - 1.0f; break;    // VCA Env
-                case 5: srcValue = currentVelocity * 2.0f - 1.0f; break; // Velocity
-                case 6: srcValue = randomModValue; break;      // Random
+                // Envelopes and velocity stay unipolar (0..1). They used to be
+                // remapped to -1..+1, so an idle envelope applied a constant full
+                // negative offset (e.g. Filter Env -> Cutoff closed the filter 5 octaves).
+                case 1: srcValue = lfoValue; break;           // LFO (bipolar)
+                case 2: srcValue = pitchEnvValue; break;      // Pitch Env
+                case 3: srcValue = filterEnvValue; break;     // Filter Env
+                case 4: srcValue = vcaEnvValue; break;        // VCA Env
+                case 5: srcValue = currentVelocity; break;    // Velocity
+                case 6: srcValue = randomModValue; break;     // Random (bipolar)
             }
 
             // Apply amount
@@ -891,8 +1012,8 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
         // Calculate pitch envelope modulation (in semitones, scaled by amount)
         // Add mod matrix pitch modulation
-        float vco1PitchMod = pitchEnvValue * vco1EgAmt * 24.0f + vco1PitchModMatrix;
-        float vco2PitchMod = pitchEnvValue * vco2EgAmt * 24.0f + vco2PitchModMatrix;
+        float vco1PitchMod = pitchEnvValue * vco1EgAmt * 24.0f + vco1PitchModMatrix + midiPitchOffset;
+        float vco2PitchMod = pitchEnvValue * vco2EgAmt * 24.0f + vco2PitchModMatrix + midiPitchOffset;
 
         // Add sequencer pitch to appropriate oscillators
         if (seqPitchMod == 0)  // VCO 1&2
@@ -985,14 +1106,15 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
         // Apply VCA envelope (in drone mode, keep VCA open)
         // VCA Decay mod affects the envelope curve (positive = longer sustain, negative = faster decay)
-        bool droneMode = droneParam->load() > 0.5f;
+        bool droneMode = droneOn;
         float modulatedVcaEnvValue = vcaEnvValue;
         if (vcaDecayMod > 0.0f)
             modulatedVcaEnvValue = std::pow(vcaEnvValue, 1.0f - vcaDecayMod * 0.8f);  // Slower decay
         else if (vcaDecayMod < 0.0f)
             modulatedVcaEnvValue = std::pow(vcaEnvValue, 1.0f - vcaDecayMod * 2.0f);  // Faster decay
         float vcaValue = droneMode ? 1.0f : modulatedVcaEnvValue;
-        float output = filtered * vcaValue * vcaLevel;
+        smoothedLevel += (vcaLevel - smoothedLevel) * smoothCoeff;  // no zipper noise on the volume knob
+        float output = filtered * vcaValue * smoothedLevel;
 
         // === FX ORDER: Delay (with filter) -> Ring Mod -> Reverb ===
 
@@ -1006,12 +1128,18 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         // Combine Karplus-Strong pitch-based delay with base delay time slider
         // Base slider adds offset for fine-tuning or longer echo effects
         float totalDelayTime = ksDelayTimeSeconds + delayTimeSeconds;
-        int delaySamples = static_cast<int>(totalDelayTime * currentSampleRate);
-        delaySamples = std::clamp(delaySamples, 1, delayBufferSize - 1);
+        // Fractional delay with linear interpolation - integer delays detuned the
+        // Karplus-Strong pitch badly at high notes (e.g. +36 st was ~30 cents off)
+        double delaySamplesF = std::clamp(static_cast<double>(totalDelayTime) * currentSampleRate,
+                                          1.0, static_cast<double>(delayBufferSize - 2));
+        int delayInt = static_cast<int>(delaySamplesF);
+        float delayFrac = static_cast<float>(delaySamplesF - delayInt);
 
         // Apply delay with lowpass filter in feedback
-        int readPos = (delayWritePos - delaySamples + delayBufferSize) % delayBufferSize;
-        float delayedSample = delayBuffer[readPos];
+        int readPos = (delayWritePos - delayInt + delayBufferSize) % delayBufferSize;
+        int readPosPrev = (readPos - 1 + delayBufferSize) % delayBufferSize;
+        float delayedSample = delayBuffer[static_cast<size_t>(readPos)] * (1.0f - delayFrac)
+                            + delayBuffer[static_cast<size_t>(readPosPrev)] * delayFrac;
 
         // Apply lowpass filter to feedback (one-pole filter)
         delayFilterState = delayFilterState * delayFilterCoeff + delayedSample * (1.0f - delayFilterCoeff);
@@ -1041,7 +1169,9 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         }
 
         // Apply per-step panning with mod matrix modulation
-        float pan = std::clamp(sequencer.getCurrentPan() + panMod, -1.0f, 1.0f);
+        float panTarget = std::clamp(sequencer.getCurrentPan() + panMod, -1.0f, 1.0f);
+        smoothedPan += (panTarget - smoothedPan) * smoothCoeff;  // per-step pan jumps clicked
+        float pan = smoothedPan;
         float panAngle = (pan + 1.0f) * 0.25f * juce::MathConstants<float>::pi;
         float leftGain = std::cos(panAngle);
         float rightGain = std::sin(panAngle);
@@ -1053,45 +1183,63 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     }
 
     // 3. Apply reverb (final stage, post-delay, post-ring)
-    if (reverbMix > 0.0f)
+    // Always runs, so turning the mix up never plays stale pre-delay contents and
+    // turning it down doesn't freeze a tail. Work buffers are pre-allocated in
+    // prepareToPlay; blocks larger than that are processed in chunks.
     {
-        // Create temp buffer for wet signal
-        std::vector<float> wetLeft(buffer.getNumSamples());
-        std::vector<float> wetRight(buffer.getNumSamples());
-
         // Pre-delay: 30ms gives depth without being noticeable
         int preDelaySamples = static_cast<int>(currentSampleRate * 0.03);
         preDelaySamples = std::min(preDelaySamples, reverbPreDelaySize - 1);
 
-        // Apply pre-delay to reverb input
-        for (int i = 0; i < buffer.getNumSamples(); ++i)
+        const int numSamples = buffer.getNumSamples();
+        const int chunkMax = static_cast<int>(reverbWetL.size());
+
+        for (int start = 0; start < numSamples; start += chunkMax)
         {
-            // Read from pre-delay buffer
-            int readPos = (reverbPreDelayWritePos - preDelaySamples + reverbPreDelaySize) % reverbPreDelaySize;
-            wetLeft[i] = reverbPreDelayL[readPos];
-            wetRight[i] = reverbPreDelayR[readPos];
+            const int n = std::min(chunkMax, numSamples - start);
+            float* wetLeft = reverbWetL.data();
+            float* wetRight = reverbWetR.data();
 
-            // Write current sample to pre-delay buffer
-            reverbPreDelayL[reverbPreDelayWritePos] = leftChannel[i];
-            reverbPreDelayR[reverbPreDelayWritePos] = rightChannel != nullptr ? rightChannel[i] : leftChannel[i];
-            reverbPreDelayWritePos = (reverbPreDelayWritePos + 1) % reverbPreDelaySize;
-        }
+            for (int i = 0; i < n; ++i)
+            {
+                const int s = start + i;
+                int readPos = (reverbPreDelayWritePos - preDelaySamples + reverbPreDelaySize) % reverbPreDelaySize;
+                wetLeft[i] = reverbPreDelayL[static_cast<size_t>(readPos)];
+                wetRight[i] = reverbPreDelayR[static_cast<size_t>(readPos)];
 
-        // Process reverb in stereo
-        reverb.processStereo(wetLeft.data(), wetRight.data(), buffer.getNumSamples());
+                reverbPreDelayL[static_cast<size_t>(reverbPreDelayWritePos)] = leftChannel[s];
+                reverbPreDelayR[static_cast<size_t>(reverbPreDelayWritePos)] = rightChannel != nullptr ? rightChannel[s] : leftChannel[s];
+                reverbPreDelayWritePos = (reverbPreDelayWritePos + 1) % reverbPreDelaySize;
+            }
 
-        // Apply lowpass filter to reverb output and blend dry/wet
-        for (int i = 0; i < buffer.getNumSamples(); ++i)
-        {
-            // Filter the wet signal (one-pole lowpass) - softens harsh highs
-            reverbFilterStateL = reverbFilterStateL * reverbFilterCoeff + wetLeft[i] * (1.0f - reverbFilterCoeff);
-            reverbFilterStateR = reverbFilterStateR * reverbFilterCoeff + wetRight[i] * (1.0f - reverbFilterCoeff);
+            reverb.processStereo(wetLeft, wetRight, n);
 
-            leftChannel[i] = leftChannel[i] * (1.0f - reverbMix) + reverbFilterStateL * reverbMix;
-            if (rightChannel != nullptr)
-                rightChannel[i] = rightChannel[i] * (1.0f - reverbMix) + reverbFilterStateR * reverbMix;
+            for (int i = 0; i < n; ++i)
+            {
+                const int s = start + i;
+                // Filter the wet signal (one-pole lowpass) - softens harsh highs
+                reverbFilterStateL = reverbFilterStateL * reverbFilterCoeff + wetLeft[i] * (1.0f - reverbFilterCoeff);
+                reverbFilterStateR = reverbFilterStateR * reverbFilterCoeff + wetRight[i] * (1.0f - reverbFilterCoeff);
+
+                leftChannel[s] = leftChannel[s] * (1.0f - reverbMix) + reverbFilterStateL * reverbMix;
+                if (rightChannel != nullptr)
+                    rightChannel[s] = rightChannel[s] * (1.0f - reverbMix) + reverbFilterStateR * reverbMix;
+            }
         }
     }
+
+    // Publish state for the UI
+    uiStep.store(sequencer.getCurrentStep(), std::memory_order_relaxed);
+    uiRunning.store(sequencer.isRunning(), std::memory_order_relaxed);
+
+    int wp = scopeWritePos.load(std::memory_order_relaxed);
+    for (int i = 0; i < buffer.getNumSamples(); ++i)
+    {
+        const float mono = rightChannel != nullptr ? 0.5f * (leftChannel[i] + rightChannel[i]) : leftChannel[i];
+        scopeBuffer[static_cast<size_t>(wp)] = mono;
+        wp = (wp + 1) % scopeSize;
+    }
+    scopeWritePos.store(wp, std::memory_order_release);
 }
 
 bool DFAMSynthAudioProcessor::hasEditor() const

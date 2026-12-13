@@ -16,7 +16,10 @@ void LadderFilter::prepare(double newSampleRate)
 void LadderFilter::reset()
 {
     for (int i = 0; i < 4; ++i)
+    {
         stage[i] = 0.0f;
+        stageOut[i] = 0.0f;
+    }
     lastInput = 0.0f;
 }
 
@@ -55,6 +58,7 @@ float LadderFilter::process(float input)
         float v = (u - stage[i]) * g;
         float y = v + stage[i];
         stage[i] = y + v;
+        stageOut[i] = y;
         u = y;
     }
 
@@ -62,9 +66,11 @@ float LadderFilter::process(float input)
 
     if (filterMode == Mode::Highpass)
     {
-        // Highpass = input - lowpass
-        float hpOutput = input - lpOutput;
-        return hpOutput;
+        // True 24dB/oct highpass from the ladder's stage taps:
+        // HP4 = x - 4*y1 + 6*y2 - 4*y3 + y4  (binomial expansion of (1 - LP)^4)
+        // The old "input - lowpass" was only a gentle, resonance-smeared shelf.
+        const float x = std::tanh(input - feedback);
+        return x - 4.0f * stageOut[0] + 6.0f * stageOut[1] - 4.0f * stageOut[2] + stageOut[3];
     }
 
     return lpOutput;

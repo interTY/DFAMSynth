@@ -9,6 +9,7 @@ public:
 
     void prepare(double sampleRate);
     void setDecayTime(float decayMs);
+    void setAttackTime(float attackMs);  // 0 = instant (default)
     void trigger(float velocity = 1.0f);
 
     // Get next envelope value (0 to 1)
@@ -23,6 +24,9 @@ private:
     float currentValue = 0.0f;
     float targetVelocity = 1.0f;
     bool active = false;
+    float attackSamples = 0.0f;
+    float attackStep = 0.0f;   // per-sample increment while attacking
+    bool attacking = false;
 
     void updateCoefficients();
 };
