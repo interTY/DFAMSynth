@@ -2,6 +2,13 @@
 
 #include <JuceHeader.h>
 
+// Morphing oscillator: sine (0) -> triangle (0.33) -> square (0.66) -> chaos (1.0)
+//
+// Band-limited with polyBLEP (steps) and polyBLAMP (corners): square edges,
+// triangle corners and hard-sync resets are all
+// corrected at their exact sub-sample position, so high notes, pitch sweeps
+// and sync no longer alias. The chaos wave plays from mip-mapped
+// band-limited wavetables.
 class Oscillator
 {
 public:
@@ -13,34 +20,44 @@ public:
     // Continuous waveform: 0=sine, 0.33=triangle, 0.66=square, 1.0=chaos
     void setWaveformPosition(float position);
 
-    // Get next sample
-    float process();
+    // Render one sample with pitch modulation (semitones).
+    // syncTau: if >= 0, the oscillator is hard-synced (phase reset) at that
+    // fraction of this sample interval (from the master's getLastWrapTau()).
+    float processWithPitchMod(float pitchModSemitones, float syncTau = -1.0f);
 
-    // Process with FM input (frequency modulation)
-    float process(float fmInput, float fmAmount);
+    // Fraction (0..1) of the last sample interval at which the phase wrapped,
+    // or -1 if it didn't wrap. Feed this to a slave's processWithPitchMod.
+    float getLastWrapTau() const { return lastWrapTau; }
 
-    // Process with pitch modulation (for envelope/sequencer pitch mod)
-    float processWithPitchMod(float pitchModSemitones);
-
-    // Hard sync - reset phase when master oscillator completes cycle
-    void sync();
-
-    // Get current phase (for sync detection)
     double getPhase() const { return phase; }
-    bool hasCompletedCycle() const { return completedCycle; }
+
+    // The raw (naive) chaos shape; used to build the band-limited tables
+    static float chaosShape(double p);
 
 private:
     double sampleRate = 44100.0;
     float frequency = 100.0f;
     double phase = 0.0;
     double phaseIncrement = 0.0;
-    float waveformPosition = 0.0f;  // 0=sine, 0.33=tri, 0.66=square, 1=chaos
-    bool completedCycle = false;
+    float waveformPosition = 0.0f;
+    float lastWrapTau = -1.0f;
+    float carry = 0.0f;          // band-limiting residual owed to the next sample
+    double currentInc = 0.001;   // phase increment of the current sample
+
+    // Morph weights for the current waveform position
+    float wSine = 1.0f, wTri = 0.0f, wSquare = 0.0f, wChaos = 0.0f;
 
     void updatePhaseIncrement();
-    float generateSine() const;
-    float generateTriangle() const;
-    float generateSquare() const;
-    float generateChaos() const;
-    float generateMorphedWaveform() const;
+    void updateWeights();
+    float shapeAt(double p) const;  // naive morphed waveform at phase p
+    static float sine(double p);
+    static float triangle(double p);
+    static float square(double p);
+    float chaos(double p) const;   // band-limited (wavetable) chaos
+
+    // Add the residual of a step (h) and/or slope change (m, per sample)
+    // happening at fraction tau of the current sample interval.
+    void addDiscontinuity(float& out, float tau, float h, float m);
+    // Natural discontinuities while the phase runs from p over dp, starting at tau0
+    void naturalEvents(float& out, double p, double dp, float tau0, double inc);
 };

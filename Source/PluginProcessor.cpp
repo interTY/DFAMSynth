@@ -216,7 +216,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
         juce::NormalisableRange<float>(0.0f, 1.0f), 0.2f, floatAttr(Fmt::Percent)));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID("vcaEgMode", 1), "VCA EG Fast/Slow", false)); // false=fast, true=slow
+        juce::ParameterID("vcaEgMode", 1), "VCA Attack Fast/Slow", false)); // false=fast, true=slow attack
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vcaLevel", 1), "Volume",
@@ -225,11 +225,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
     // ===== ROW 2: FM AMOUNT, HARD SYNC, VCO2 EG AMT, VCO2 FREQ, VCO2 WAVE, VCO2 LEVEL, VCF DECAY, VCF EG AMT, NOISE/VCF MOD, VCA DECAY =====
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID("fmAmount", 1), "1-2 FM Amount",
+        juce::ParameterID("fmAmount", 1), "1-2 FM Amount (VCO 1 -> VCO 2)",
         juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f, floatAttr(Fmt::Percent)));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID("hardSync", 1), "Hard Sync", false));
+        juce::ParameterID("hardSync", 1), "Hard Sync (VCO 2 to VCO 1)", false));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vco2EgAmt", 1), "VCO2 EG Amount",
@@ -813,8 +813,10 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     filterEnv.setDecayTime(filterDecay);
 
     // VCA envelope - fast or slow mode (slow = 4x longer)
-    float vcaDecayActual = vcaEgSlow ? vcaDecay * 4.0f : vcaDecay;
-    vcaEnv.setDecayTime(vcaDecayActual);
+    // VCA EG switch selects the attack, as on the DFAM: fast = snappy (1.5 ms
+    // anti-click ramp), slow = swelling attack
+    vcaEnv.setAttackTime(vcaEgSlow ? 40.0f : 1.5f);
+    vcaEnv.setDecayTime(vcaDecay);
 
     // Set up sequencer
     sequencer.setTempo(tempo);
@@ -1048,20 +1050,16 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             vco2.setWaveformPosition(vco2WaveTarget);
         }
 
-        // Generate VCO2 first (needed for FM and sync)
-        float vco2Sample = vco2.processWithPitchMod(vco2PitchMod);
+        // DFAM routing: VCO 1 is the master. It frequency-modulates VCO 2
+        // ("1-2 FM") and, with SYNC on, hard-syncs VCO 2 to its cycle.
+        float vco1Sample = vco1.processWithPitchMod(vco1PitchMod);
 
-        // Hard sync: reset VCO1 phase when VCO2 completes a cycle
-        if (hardSync && vco2.hasCompletedCycle())
-        {
-            vco1.sync();
-        }
-
-        // Generate VCO1 with FM from VCO2 and pitch modulation
         // Apply mod matrix to FM amount
         float modulatedFmAmount = std::clamp(fmAmount + fmAmountMod, 0.0f, 1.0f);
-        float vco1PitchWithFM = vco1PitchMod + (vco2Sample * modulatedFmAmount * 24.0f);
-        float vco1Sample = vco1.processWithPitchMod(vco1PitchWithFM);
+        float vco2PitchWithFM = vco2PitchMod + (vco1Sample * modulatedFmAmount * 24.0f);
+        // Sync reset lands at VCO 1's exact sub-sample wrap point (band-limited)
+        float syncTau = hardSync ? vco1.getLastWrapTau() : -1.0f;
+        float vco2Sample = vco2.processWithPitchMod(vco2PitchWithFM, syncTau);
 
         // Generate sub oscillator (follows VCO1 pitch modulation, 1 octave below)
         float subSample = 0.0f;

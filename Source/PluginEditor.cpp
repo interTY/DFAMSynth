@@ -272,7 +272,7 @@ private:
                             { make<SegmentedControl> (state, "seqPitchMod", juce::StringArray { "1 + 2", "OFF", "2" }, "SEQ PITCH", true), 1 } } },
             { "VCO 1", { { knob ("vco1Freq", "FREQ"), 1 }, { knob ("vco1Wave", "WAVE"), 1 }, { knob ("vco1Level", "LEVEL"), 1 } } },
             { "VCO 2", { { knob ("vco2Freq", "FREQ"), 1 }, { knob ("vco2Wave", "WAVE"), 1 }, { knob ("vco2Level", "LEVEL"), 1 } } },
-            { "FM / SYNC", { { knob ("fmAmount", "FM AMT"), 1 }, { make<ToggleChip> (state, "hardSync", "SYNC"), 1 } } },
+            { "FM / SYNC", { { knob ("fmAmount", "1-2 FM"), 1 }, { make<ToggleChip> (state, "hardSync", "SYNC"), 1 } } },
             { "MIXER", { { knob ("subLevel", "SUB"), 1 }, { knob ("noiseLevel", "NOISE"), 1 } } },
         };
 
@@ -283,7 +283,7 @@ private:
                        { knob ("noiseVcfMod", "NOISE MOD"), 1 },
                        { make<SegmentedControl> (state, "filterMode", juce::StringArray { "LP", "HP" }, "MODE", true), 0.8f } } },
             { "VCA", { { knob ("vcaDecay", "DECAY"), 1 },
-                       { make<SegmentedControl> (state, "vcaEgMode", juce::StringArray { "FAST", "SLOW" }, "EG", true), 0.85f },
+                       { make<SegmentedControl> (state, "vcaEgMode", juce::StringArray { "FAST", "SLOW" }, "ATTACK", true), 0.85f },
                        { knob ("vcaLevel", "VOLUME"), 1.15f } } },
             { "OUTPUT", { { &scope, 4.35f } } },
         };
