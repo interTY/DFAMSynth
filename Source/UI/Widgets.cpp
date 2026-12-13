@@ -1,0 +1,428 @@
+#include "Widgets.h"
+
+//==============================================================================
+Knob::Knob (APVTS& state, const juce::String& paramID, const juce::String& legend)
+    : legendText (legend)
+{
+    slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    slider.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f,
+                                juce::MathConstants<float>::pi * 2.75f, true);
+    slider.setMouseDragSensitivity (220);
+    // Hold shift for fine adjustment
+    slider.setVelocityModeParameters (0.35, 1, 0.0, true, juce::ModifierKeys::shiftModifier);
+    slider.setScrollWheelEnabled (true);
+    addAndMakeVisible (slider);
+
+    attachment = std::make_unique<APVTS::SliderAttachment> (state, paramID, slider);
+
+    if (auto* p = state.getParameter (paramID))
+    {
+        slider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
+        slider.setTooltip (p->getName (64) + "  -  double-click to reset, shift-drag for fine");
+    }
+
+    slider.onValueChange = [this] { repaint(); };
+    slider.onDragStart = [this] { repaint(); };
+    slider.onDragEnd = [this] { repaint(); };
+    slider.addMouseListener (this, false);
+}
+
+void Knob::resized()
+{
+    auto r = getLocalBounds();
+    r.removeFromTop (15);
+    r.removeFromBottom (15);
+    const int side = juce::jmin (r.getWidth(), r.getHeight());
+    slider.setBounds (r.withSizeKeepingCentre (side, side));
+}
+
+void Knob::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds();
+    const bool hot = slider.isMouseOverOrDragging();
+
+    g.setFont (Theme::legend (10.0f));
+    g.setColour (hot ? Theme::text : Theme::textDim);
+    g.drawText (legendText, r.removeFromTop (15), juce::Justification::centred, false);
+
+    g.setFont (Theme::font (11.5f, hot));
+    g.setColour (slider.isMouseButtonDown() ? Theme::accentHi : (hot ? Theme::text : Theme::text.withAlpha (0.78f)));
+    g.drawText (slider.getTextFromValue (slider.getValue()), r.removeFromBottom (15), juce::Justification::centred, false);
+}
+
+//==============================================================================
+SegmentedControl::SegmentedControl (APVTS& state, const juce::String& paramID, juce::StringArray segmentLabels,
+                                    const juce::String& legend, bool isVertical)
+    : labels (std::move (segmentLabels)), legendText (legend), vertical (isVertical)
+{
+    if (auto* p = state.getParameter (paramID))
+    {
+        attachment = std::make_unique<juce::ParameterAttachment> (*p, [this] (float v)
+        {
+            selected = juce::roundToInt (v);
+            repaint();
+        });
+        attachment->sendInitialUpdate();
+        setTooltip (p->getName (64));
+    }
+}
+
+juce::Rectangle<float> SegmentedControl::segmentArea() const
+{
+    auto r = getLocalBounds().toFloat();
+    if (legendText.isNotEmpty())
+        r.removeFromTop (17.0f);
+    return r.reduced (1.0f);
+}
+
+juce::Rectangle<float> SegmentedControl::segmentBounds (int i) const
+{
+    auto area = segmentArea();
+    const int n = juce::jmax (1, labels.size());
+    if (vertical)
+    {
+        const float h = area.getHeight() / (float) n;
+        return { area.getX(), area.getY() + h * (float) i, area.getWidth(), h };
+    }
+    const float w = area.getWidth() / (float) n;
+    return { area.getX() + w * (float) i, area.getY(), w, area.getHeight() };
+}
+
+int SegmentedControl::segmentAt (juce::Point<float> p) const
+{
+    for (int i = 0; i < labels.size(); ++i)
+        if (segmentBounds (i).contains (p))
+            return i;
+    return -1;
+}
+
+void SegmentedControl::paint (juce::Graphics& g)
+{
+    if (legendText.isNotEmpty())
+    {
+        g.setFont (Theme::legend (10.0f));
+        g.setColour (Theme::textDim);
+        g.drawText (legendText, getLocalBounds().removeFromTop (15), juce::Justification::centred, false);
+    }
+
+    auto area = segmentArea();
+    g.setColour (Theme::well);
+    g.fillRoundedRectangle (area, 5.0f);
+    g.setColour (Theme::edge);
+    g.drawRoundedRectangle (area, 5.0f, 1.0f);
+
+    const float fontSize = juce::jlimit (9.5f, 12.0f, (vertical ? segmentBounds (0).getHeight() : area.getHeight()) * 0.5f);
+    for (int i = 0; i < labels.size(); ++i)
+    {
+        auto sb = segmentBounds (i).reduced (2.0f);
+        if (i == selected)
+        {
+            g.setColour (Theme::accent);
+            g.fillRoundedRectangle (sb, 3.5f);
+        }
+        else if (i == hovered)
+        {
+            g.setColour (Theme::panelHi.brighter (0.08f));
+            g.fillRoundedRectangle (sb, 3.5f);
+        }
+        g.setFont (Theme::legend (fontSize));
+        g.setColour (i == selected ? Theme::bg : (i == hovered ? Theme::text : Theme::textDim));
+        g.drawText (labels[i], sb.toNearestInt(), juce::Justification::centred, false);
+    }
+}
+
+void SegmentedControl::mouseDown (const juce::MouseEvent& e)
+{
+    const int i = segmentAt (e.position);
+    if (i >= 0 && attachment != nullptr)
+        attachment->setValueAsCompleteGesture ((float) i);
+}
+
+void SegmentedControl::mouseMove (const juce::MouseEvent& e)
+{
+    const int i = segmentAt (e.position);
+    if (i != hovered) { hovered = i; repaint(); }
+}
+
+void SegmentedControl::mouseExit (const juce::MouseEvent&)
+{
+    hovered = -1;
+    repaint();
+}
+
+//==============================================================================
+ToggleChip::ToggleChip (APVTS& state, const juce::String& paramID, const juce::String& text, juce::Colour onColour)
+    : label (text), onCol (onColour)
+{
+    if (auto* p = state.getParameter (paramID))
+    {
+        attachment = std::make_unique<juce::ParameterAttachment> (*p, [this] (float v)
+        {
+            on = v > 0.5f;
+            repaint();
+        });
+        attachment->sendInitialUpdate();
+        setTooltip (p->getName (64));
+    }
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+void ToggleChip::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced (0.5f);
+    const bool over = isMouseOver();
+    g.setColour (on ? onCol.withAlpha (0.16f) : (over ? Theme::panelHi.brighter (0.06f) : Theme::panelHi));
+    g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (on ? onCol.withAlpha (0.7f) : (over ? Theme::edge.brighter (0.4f) : Theme::edge));
+    g.drawRoundedRectangle (r, 5.0f, 1.0f);
+
+    auto inner = r.reduced (8.0f, 0.0f);
+    auto ledArea = inner.removeFromLeft (8.0f).withSizeKeepingCentre (7.0f, 7.0f);
+    if (on)
+    {
+        g.setColour (onCol.withAlpha (0.35f));
+        g.fillEllipse (ledArea.expanded (3.0f));
+    }
+    g.setColour (on ? onCol : Theme::textFaint);
+    g.fillEllipse (ledArea);
+
+    g.setFont (Theme::legend (juce::jmin (11.0f, r.getHeight() * 0.46f)));
+    g.setColour (on ? Theme::text : Theme::textDim);
+    g.drawText (label, inner.withTrimmedLeft (6.0f).toNearestInt(), juce::Justification::centred, false);
+}
+
+void ToggleChip::mouseDown (const juce::MouseEvent&)
+{
+    if (attachment != nullptr)
+        attachment->setValueAsCompleteGesture (on ? 0.0f : 1.0f);
+}
+
+//==============================================================================
+StepLane::StepLane (APVTS& state, const juce::StringArray& paramIDs, bool snapToSemitones)
+    : snap (snapToSemitones)
+{
+    for (int i = 0; i < 8; ++i)
+    {
+        params[(size_t) i] = state.getParameter (paramIDs[i]);
+        jassert (params[(size_t) i] != nullptr);
+        attachments[(size_t) i] = std::make_unique<juce::ParameterAttachment> (*params[(size_t) i], [this, i] (float v)
+        {
+            values[(size_t) i] = v;
+            repaint();
+        });
+        attachments[(size_t) i]->sendInitialUpdate();
+    }
+    bipolar = params[0]->getNormalisableRange().start < 0.0f;
+    setMouseCursor (juce::MouseCursor::CrosshairCursor);
+    setTooltip ("Click or drag across the steps to draw values. Double-click a step to reset it."
+                + juce::String (snap ? " Hold shift for fine (unsnapped) pitch." : ""));
+}
+
+juce::Rectangle<float> StepLane::cellBounds (int step) const
+{
+    const float w = (float) getWidth() / 8.0f;
+    return juce::Rectangle<float> (w * (float) step, 0.0f, w, (float) getHeight()).reduced (3.0f, 2.0f);
+}
+
+int StepLane::stepAt (float x) const
+{
+    return juce::jlimit (0, 7, (int) (x / ((float) getWidth() / 8.0f)));
+}
+
+void StepLane::setActiveStep (int step)
+{
+    if (step != activeStep) { activeStep = step; repaint(); }
+}
+
+void StepLane::paint (juce::Graphics& g)
+{
+    for (int i = 0; i < 8; ++i)
+    {
+        auto* p = params[(size_t) i];
+        const auto& range = p->getNormalisableRange();
+        auto cell = cellBounds (i);
+        const bool active = (i == activeStep);
+        const bool hover = (i == hoverStep);
+
+        g.setColour (active ? Theme::panelHi.brighter (0.05f) : Theme::well);
+        g.fillRoundedRectangle (cell, 4.0f);
+
+        // Bar
+        auto inner = cell.reduced (3.0f);
+        const float norm = range.convertTo0to1 (values[(size_t) i]);
+        const float valueY = inner.getBottom() - norm * inner.getHeight();
+        const float zeroY = bipolar ? inner.getBottom() - range.convertTo0to1 (0.0f) * inner.getHeight()
+                                    : inner.getBottom();
+        auto bar = juce::Rectangle<float>::leftTopRightBottom (inner.getX(), juce::jmin (valueY, zeroY),
+                                                               inner.getRight(), juce::jmax (valueY, zeroY));
+        const auto col = active ? Theme::accentHi : Theme::accent;
+        g.setColour (col.withAlpha (hover || dragging ? 0.42f : 0.28f));
+        g.fillRoundedRectangle (bar, 2.5f);
+        g.setColour (col);
+        g.fillRoundedRectangle (inner.getX(), valueY - 1.0f, inner.getWidth(), 2.5f, 1.0f);
+
+        if (bipolar)
+        {
+            g.setColour (Theme::textFaint.withAlpha (0.6f));
+            g.fillRect (inner.getX(), zeroY - 0.5f, inner.getWidth(), 1.0f);
+        }
+
+        // Value legend
+        if (cell.getHeight() >= 22.0f)
+        {
+            g.setFont (Theme::font (10.0f, hover || active));
+            g.setColour (hover || active ? Theme::text : Theme::textDim.withAlpha (0.8f));
+            auto txt = p->getText (p->convertTo0to1 (values[(size_t) i]), 0);
+            // Put the legend in whichever half of the cell is away from the bar's edge
+            const bool top = (valueY - cell.getY()) > cell.getHeight() * 0.5f;
+            auto textArea = top ? cell.withHeight (14.0f).translated (0.0f, 1.0f)
+                                : cell.withTrimmedTop (cell.getHeight() - 14.0f).translated (0.0f, -1.0f);
+            g.drawText (txt, textArea.toNearestInt(), juce::Justification::centred, false);
+        }
+
+        g.setColour (active ? Theme::accent.withAlpha (0.9f) : (hover ? Theme::edge.brighter (0.5f) : Theme::edge));
+        g.drawRoundedRectangle (cell, 4.0f, active ? 1.5f : 1.0f);
+    }
+}
+
+void StepLane::setFromMouse (const juce::MouseEvent& e)
+{
+    const int step = stepAt (e.position.x);
+    auto inner = cellBounds (step).reduced (3.0f);
+    const float norm = juce::jlimit (0.0f, 1.0f, (inner.getBottom() - e.position.y) / inner.getHeight());
+
+    auto valueFor = [&] (int i, float n)
+    {
+        const auto& range = params[(size_t) i]->getNormalisableRange();
+        float v = range.convertFrom0to1 (n);
+        if (snap && ! e.mods.isShiftDown())
+            v = std::round (v);
+        return range.snapToLegalValue (v);
+    };
+
+    // Fill skipped steps when dragging quickly, so a sweep draws a smooth line
+    if (lastDragStep >= 0 && std::abs (step - lastDragStep) > 1)
+    {
+        const int dir = step > lastDragStep ? 1 : -1;
+        const float startNorm = params[(size_t) lastDragStep]->convertTo0to1 (values[(size_t) lastDragStep]);
+        for (int i = lastDragStep + dir; i != step; i += dir)
+        {
+            const float t = (float) (i - lastDragStep) / (float) (step - lastDragStep);
+            attachments[(size_t) i]->setValueAsCompleteGesture (valueFor (i, startNorm + (norm - startNorm) * t));
+        }
+    }
+
+    attachments[(size_t) step]->setValueAsCompleteGesture (valueFor (step, norm));
+    lastDragStep = step;
+    hoverStep = step;
+}
+
+void StepLane::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.getNumberOfClicks() > 1)
+        return;
+    dragging = true;
+    lastDragStep = -1;
+    setFromMouse (e);
+}
+
+void StepLane::mouseDrag (const juce::MouseEvent& e)
+{
+    setFromMouse (e);
+}
+
+void StepLane::mouseUp (const juce::MouseEvent&)
+{
+    dragging = false;
+    lastDragStep = -1;
+    repaint();
+}
+
+void StepLane::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    const int step = stepAt (e.position.x);
+    auto* p = params[(size_t) step];
+    attachments[(size_t) step]->setValueAsCompleteGesture (p->convertFrom0to1 (p->getDefaultValue()));
+}
+
+void StepLane::mouseMove (const juce::MouseEvent& e)
+{
+    const int s = stepAt (e.position.x);
+    if (s != hoverStep) { hoverStep = s; repaint(); }
+}
+
+void StepLane::mouseExit (const juce::MouseEvent&)
+{
+    hoverStep = -1;
+    repaint();
+}
+
+//==============================================================================
+void Scope::pushSamples (const float* data, int num)
+{
+    samples.assign (data, data + num);
+    repaint();
+}
+
+void Scope::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (Theme::well);
+    g.fillRoundedRectangle (r, 5.0f);
+
+    // Graticule
+    g.setColour (Theme::edge.withAlpha (0.6f));
+    for (int i = 1; i < 8; ++i)
+        g.fillRect (r.getX() + r.getWidth() * (float) i / 8.0f, r.getY() + 4, 1.0f, r.getHeight() - 8);
+    for (int i = 1; i < 4; ++i)
+        g.fillRect (r.getX() + 4, r.getY() + r.getHeight() * (float) i / 4.0f, r.getWidth() - 8, 1.0f);
+    g.setColour (Theme::textFaint.withAlpha (0.5f));
+    g.fillRect (r.getX() + 4, r.getCentreY(), r.getWidth() - 8, 1.0f);
+
+    const int total = (int) samples.size();
+    const int window = total / 2;
+    if (window > 8)
+    {
+        // Stabilise on a rising zero crossing in the older half of the buffer
+        int start = 0;
+        for (int i = window - 1; i > 1; --i)
+            if (samples[(size_t) i - 1] <= 0.0f && samples[(size_t) i] > 0.0f) { start = i; break; }
+
+        float peak = 0.05f;
+        for (int i = 0; i < window; ++i)
+            peak = juce::jmax (peak, std::abs (samples[(size_t) (start + i)]));
+        const float gain = 0.9f / juce::jmax (peak, 0.35f);  // gentle auto-range
+
+        juce::Path path;
+        auto inner = r.reduced (4.0f);
+        for (int i = 0; i < window; ++i)
+        {
+            const float x = inner.getX() + inner.getWidth() * (float) i / (float) (window - 1);
+            const float y = inner.getCentreY() - juce::jlimit (-1.0f, 1.0f, samples[(size_t) (start + i)] * gain) * inner.getHeight() * 0.5f;
+            if (i == 0) path.startNewSubPath (x, y); else path.lineTo (x, y);
+        }
+        g.setColour (Theme::accent.withAlpha (0.18f));
+        g.strokePath (path, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved));
+        g.setColour (Theme::accent);
+        g.strokePath (path, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
+    }
+
+    g.setColour (Theme::edge);
+    g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+}
+
+//==============================================================================
+void Led::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    auto dot = r.withSizeKeepingCentre (juce::jmin (r.getWidth(), r.getHeight()) * 0.55f,
+                                        juce::jmin (r.getWidth(), r.getHeight()) * 0.55f);
+    if (level > 0.0f)
+    {
+        g.setColour (colour.withAlpha (0.35f * level));
+        g.fillEllipse (dot.expanded (dot.getWidth() * 0.5f));
+    }
+    g.setColour (Theme::textFaint.interpolatedWith (colour, level));
+    g.fillEllipse (dot);
+}

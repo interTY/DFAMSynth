@@ -680,9 +680,9 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     double hostPpq = 0.0;
     if (hostSync)
     {
-        if (auto* playHead = getPlayHead())
+        if (auto* ph = getPlayHead())
         {
-            if (auto posInfo = playHead->getPosition())
+            if (auto posInfo = ph->getPosition())
             {
                 // Sync tempo to host
                 if (posInfo->getBpm().hasValue())

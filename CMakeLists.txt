@@ -38,6 +38,7 @@ target_sources(DFAMSynth
         Source/DSP/NoiseGenerator.cpp
         Source/DSP/LadderFilter.cpp
         Source/Sequencer/Sequencer.cpp
+        Source/UI/Widgets.cpp
 )
 
 target_include_directories(DFAMSynth

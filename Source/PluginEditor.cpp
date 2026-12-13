@@ -1,1029 +1,828 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "UI/Widgets.h"
 
-DFAMSynthAudioProcessorEditor::DFAMSynthAudioProcessorEditor(DFAMSynthAudioProcessor& p)
-    : AudioProcessorEditor(&p), audioProcessor(p),
-      midiKeyboard(p.getKeyboardState(), juce::MidiKeyboardComponent::horizontalKeyboard)
+namespace
 {
-    auto& apvts = audioProcessor.getAPVTS();
+    // Auto-randomize modes per lane (stored in the state tree, so they're saved
+    // with the session and with presets)
+    const juce::StringArray autoModeNames { "OFF", "1 BAR", "4 BARS", "8 BARS", "RANDOM" };
 
-    // === PRESET Controls ===
-    audioProcessor.refreshPresetList();
-    updatePresetList();
-
-    presetBox.onChange = [this]() {
-        int idx = presetBox.getSelectedItemIndex();
-        if (idx >= 0 && idx < audioProcessor.presetFiles.size())
-            audioProcessor.loadPreset(audioProcessor.presetFiles[idx]);
+    struct LaneSpec
+    {
+        const char* name;
+        const char* key;        // state property suffix
+        const char* idPrefix;   // parameter id prefix (+ step number)
+        bool snap;
+        float rndMin, rndMax;   // randomize range
     };
-    addAndMakeVisible(presetBox);
 
-    savePresetButton.setButtonText("SAVE");
-    savePresetButton.onClick = [this]() {
-        auto* alertWindow = new juce::AlertWindow(
-            "Save Preset", "Enter preset name:", juce::MessageBoxIconType::QuestionIcon);
-        alertWindow->addTextEditor("name", "", "Name:");
-        alertWindow->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
-        alertWindow->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    const LaneSpec laneSpecs[] = {
+        { "PITCH",     "pitch", "seqPitch",       true,  -24.0f, 24.0f },
+        { "VELOCITY",  "vel",   "seqVel",         false,   0.0f,  1.0f },
+        { "PAN",       "pan",   "seqPan",         false,  -1.0f,  1.0f },
+        { "WAVE",      "wave",  "seqWave_",       false,   0.0f,  1.0f },
+        { "RING",      "ring",  "seqRingMod_",    false,   0.0f,  1.0f },
+        { "DLY PITCH", "dly",   "seqDelayPitch_", true,  -24.0f, 24.0f },
+    };
+    constexpr int numLanes = 6;
+}
 
-        alertWindow->enterModalState(true, juce::ModalCallbackFunction::create(
-            [this, alertWindow](int result) {
-                if (result == 1)
+//==============================================================================
+// ComboBox with a legend above it, bound to a choice parameter.
+class LegendCombo : public juce::Component
+{
+public:
+    LegendCombo (APVTS& state, const juce::String& paramID, const juce::String& legend)
+        : legendText (legend)
+    {
+        if (auto* p = dynamic_cast<juce::AudioParameterChoice*> (state.getParameter (paramID)))
+            box.addItemList (p->choices, 1);  // explicit items, matching the param's choices
+        addAndMakeVisible (box);
+        attachment = std::make_unique<APVTS::ComboBoxAttachment> (state, paramID, box);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        if (legendText.isEmpty()) return;
+        g.setFont (Theme::legend (10.0f));
+        g.setColour (Theme::textDim);
+        g.drawText (legendText, getLocalBounds().removeFromTop (15), juce::Justification::centred, false);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        if (legendText.isNotEmpty()) r.removeFromTop (17);
+        box.setBounds (r.withSizeKeepingCentre (r.getWidth(), juce::jmin (r.getHeight(), 26)));
+    }
+
+    juce::ComboBox box;
+
+private:
+    juce::String legendText;
+    std::unique_ptr<APVTS::ComboBoxAttachment> attachment;
+};
+
+//==============================================================================
+class MainPanel : public juce::Component
+{
+public:
+    MainPanel (DFAMSynthAudioProcessor& p)
+        : proc (p), state (p.getAPVTS()),
+          keyboard (p.getKeyboardState(), juce::MidiKeyboardComponent::horizontalKeyboard)
+    {
+        buildHeader();
+        buildVoice();
+        buildSequencer();
+        buildBottom();
+        setSize (DFAMSynthAudioProcessorEditor::designWidth, DFAMSynthAudioProcessorEditor::designHeight);
+    }
+
+    //==========================================================================
+    void tick()
+    {
+        const bool running = proc.isSequencerRunning();
+        const int step = proc.getCurrentSequencerStep();
+        const int trig = proc.getStepTriggerCount();
+        const int newTriggers = trig - lastTriggerCount;
+        lastTriggerCount = trig;
+
+        if (newTriggers > 0)
+            stepLed.flash();
+        else
+            stepLed.decay();
+
+        const int shownStep = running ? step : -1;
+        if (shownStep != displayedStep)
+        {
+            displayedStep = shownStep;
+            for (auto& lane : lanes)
+                lane->setActiveStep (shownStep);
+            repaint (stepHeaderArea);
+        }
+
+        runAutoRandomize (running, newTriggers);
+
+        // Preset name may change underneath us (host state recall)
+        auto name = state.state.getProperty ("presetName", "Init").toString();
+        if (name != shownPresetName)
+            selectPresetByName (name);
+
+        for (int i = 0; i < numLanes; ++i)
+            autoButtons[(size_t) i]->setButtonText ("AUTO " + autoModeNames[getAutoMode (i)]);
+
+        float buf[2048];
+        proc.copyScope (buf, 2048);
+        scope.pushSamples (buf, 2048);
+    }
+
+    //==========================================================================
+    void paint (juce::Graphics& g) override
+    {
+        auto bounds = getLocalBounds().toFloat();
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff121419), 0, 0,
+                                                 Theme::bg, 0, bounds.getBottom(), false));
+        g.fillAll();
+
+        // Header
+        auto header = getLocalBounds().removeFromTop (headerHeight).toFloat();
+        g.setColour (juce::Colour (0xff111317));
+        g.fillRect (header);
+        g.setColour (Theme::edge);
+        g.fillRect (header.removeFromBottom (1.0f));
+
+        g.setColour (Theme::text);
+        g.setFont (juce::Font (juce::FontOptions (25.0f, juce::Font::bold).withKerningFactor (0.06f)));
+        g.drawText ("DFAM", 20, 7, 90, 28, juce::Justification::centredLeft, false);
+        g.setColour (Theme::accent);
+        g.setFont (juce::Font (juce::FontOptions (25.0f).withKerningFactor (0.06f)));
+        g.drawText ("SYNTH", 92, 7, 110, 28, juce::Justification::centredLeft, false);
+        g.setColour (Theme::textFaint);
+        g.setFont (Theme::font (10.5f));
+        g.drawText ("drummer from the better father", 21, 32, 240, 14, juce::Justification::centredLeft, false);
+
+        // Section panels
+        for (auto& s : sections)
+            drawSection (g, s.first, s.second);
+
+        paintSequencerChrome (g);
+        paintModMatrixChrome (g);
+    }
+
+    void resized() override
+    {
+        layoutHeader();
+        layoutVoice();
+        layoutSequencer();
+        layoutBottom();
+    }
+
+private:
+    static constexpr int headerHeight = 52;
+    static constexpr int margin = 8;
+    static constexpr int sectionHeader = 22;
+
+    DFAMSynthAudioProcessor& proc;
+    APVTS& state;
+
+    // Ownership of every control
+    std::vector<std::unique_ptr<juce::Component>> owned;
+    std::vector<std::pair<juce::String, juce::Rectangle<int>>> sections;
+
+    template <typename T, typename... Args>
+    T* make (Args&&... args)
+    {
+        auto c = std::make_unique<T> (std::forward<Args> (args)...);
+        auto* raw = c.get();
+        addAndMakeVisible (raw);
+        owned.push_back (std::move (c));
+        return raw;
+    }
+
+    Knob* knob (const juce::String& id, const juce::String& legend) { return make<Knob> (state, id, legend); }
+
+    // ---- Header ----
+    juce::ComboBox presetBox;
+    juce::TextButton prevButton { "<" }, nextButton { ">" }, saveButton { "SAVE" }, initButton { "INIT" }, deleteButton { "DEL" };
+    ToggleChip* playChip = nullptr;
+    ToggleChip* hostSyncChip = nullptr;
+    juce::TextButton trigButton { "TRIG" }, advButton { "ADV" };
+    Led stepLed;
+    juce::String shownPresetName;
+    std::unique_ptr<juce::AlertWindow> dialog;   // owned here so it can't outlive the editor
+
+    // ---- Voice rows: each row is a list of sections; each section a list of (component, units) ----
+    struct Item { juce::Component* comp; float units; };
+    struct SectionSpec { juce::String name; std::vector<Item> items; };
+    std::vector<SectionSpec> row1, row2, row3;
+    Scope scope;
+
+    // ---- Sequencer ----
+    std::vector<std::unique_ptr<StepLane>> lanes;
+    std::array<std::unique_ptr<juce::TextButton>, numLanes> rndButtons, autoButtons;
+    Knob* tempoKnob = nullptr;
+    Knob* swingKnob = nullptr;
+    Knob* glideKnob = nullptr;
+    SegmentedControl* rateSeg = nullptr;
+    SegmentedControl* dirSeg = nullptr;
+    LegendCombo* scaleCombo = nullptr;
+    LegendCombo* rootCombo = nullptr;
+    ToggleChip* droneChip = nullptr;
+    juce::TextButton freezeButton { "FREEZE" };
+    juce::Rectangle<int> seqPanel, stepHeaderArea, laneHeaderArea;
+    int displayedStep = -1, lastTriggerCount = 0;
+    long long autoStepCounter = 0;
+    std::array<long long, numLanes> autoLastBlock {};
+    juce::Random rng;
+
+    // ---- Bottom ----
+    std::array<LegendCombo*, 4> modSrc {}, modDst {};
+    std::array<std::unique_ptr<juce::Slider>, 4> modAmt;
+    std::array<std::unique_ptr<APVTS::SliderAttachment>, 4> modAmtAtt;
+    juce::Rectangle<int> modPanel;
+    ToggleChip* holdChip = nullptr;
+    juce::MidiKeyboardComponent keyboard;
+
+    //==========================================================================
+    void buildHeader()
+    {
+        presetBox.setTextWhenNothingSelected ("Init");
+        presetBox.setTooltip ("Presets");
+        presetBox.onChange = [this]
+        {
+            const int idx = presetBox.getSelectedItemIndex();
+            if (idx >= 0 && idx < proc.presetFiles.size())
+                loadPreset (idx);
+        };
+        addAndMakeVisible (presetBox);
+
+        prevButton.setTooltip ("Previous preset");
+        nextButton.setTooltip ("Next preset");
+        prevButton.onClick = [this] { stepPreset (-1); };
+        nextButton.onClick = [this] { stepPreset (+1); };
+        saveButton.onClick = [this] { savePresetDialog(); };
+        deleteButton.onClick = [this] { deletePresetDialog(); };
+        initButton.setTooltip ("Reset every parameter to its default");
+        initButton.onClick = [this] { initPatch(); };
+        for (auto* b : { &prevButton, &nextButton, &saveButton, &initButton, &deleteButton })
+            addAndMakeVisible (b);
+
+        playChip = make<ToggleChip> (state, "seqRun", "PLAY", Theme::go);
+        hostSyncChip = make<ToggleChip> (state, "hostSync", "HOST SYNC");
+        trigButton.setTooltip ("Trigger the current step");
+        advButton.setTooltip ("Advance to the next step and trigger it");
+        trigButton.onClick = [this] { proc.triggerManual(); };
+        advButton.onClick = [this] { proc.advanceManual(); };
+        addAndMakeVisible (trigButton);
+        addAndMakeVisible (advButton);
+        stepLed.setTooltip ("Step trigger");
+        addAndMakeVisible (stepLed);
+
+        proc.refreshPresetList();
+        refreshPresetBox();
+        selectPresetByName (state.state.getProperty ("presetName", "Init").toString());
+    }
+
+    void buildVoice()
+    {
+        row1 = {
+            { "PITCH EG", { { knob ("vcoDecay", "DECAY"), 1 }, { knob ("vco1EgAmt", "VCO 1 AMT"), 1 },
+                            { knob ("vco2EgAmt", "VCO 2 AMT"), 1 },
+                            { make<SegmentedControl> (state, "seqPitchMod", juce::StringArray { "1 + 2", "OFF", "2" }, "SEQ PITCH", true), 1 } } },
+            { "VCO 1", { { knob ("vco1Freq", "FREQ"), 1 }, { knob ("vco1Wave", "WAVE"), 1 }, { knob ("vco1Level", "LEVEL"), 1 } } },
+            { "VCO 2", { { knob ("vco2Freq", "FREQ"), 1 }, { knob ("vco2Wave", "WAVE"), 1 }, { knob ("vco2Level", "LEVEL"), 1 } } },
+            { "FM / SYNC", { { knob ("fmAmount", "FM AMT"), 1 }, { make<ToggleChip> (state, "hardSync", "SYNC"), 1 } } },
+            { "MIXER", { { knob ("subLevel", "SUB"), 1 }, { knob ("noiseLevel", "NOISE"), 1 } } },
+        };
+
+        addAndMakeVisible (scope);
+        row2 = {
+            { "VCF", { { knob ("filterCutoff", "CUTOFF"), 1.25f }, { knob ("filterRes", "RESONANCE"), 1 },
+                       { knob ("filterDecay", "DECAY"), 1 }, { knob ("filterEnvAmt", "EG AMT"), 1 },
+                       { knob ("noiseVcfMod", "NOISE MOD"), 1 },
+                       { make<SegmentedControl> (state, "filterMode", juce::StringArray { "LP", "HP" }, "MODE", true), 0.8f } } },
+            { "VCA", { { knob ("vcaDecay", "DECAY"), 1 },
+                       { make<SegmentedControl> (state, "vcaEgMode", juce::StringArray { "FAST", "SLOW" }, "EG", true), 0.85f },
+                       { knob ("vcaLevel", "VOLUME"), 1.15f } } },
+            { "OUTPUT", { { &scope, 4.35f } } },
+        };
+
+        auto* lfoWave = make<LegendCombo> (state, "lfoWave", "WAVE");
+        row3 = {
+            { "DELAY", { { knob ("delayTime", "TIME"), 1 }, { knob ("delayFeedback", "FEEDBACK"), 1 },
+                         { knob ("delayFilter", "TONE"), 1 }, { knob ("delayMix", "MIX"), 1 } } },
+            { "RING MOD", { { knob ("ringModFreq", "FREQ"), 1 }, { knob ("ringModMix", "MIX"), 1 } } },
+            { "REVERB", { { knob ("reverbDecay", "SIZE"), 1 }, { knob ("reverbFilter", "TONE"), 1 }, { knob ("reverbMix", "MIX"), 1 } } },
+            { "LFO", { { knob ("lfoRate", "RATE"), 1 }, { lfoWave, 1.3f }, { make<ToggleChip> (state, "lfoSync", "SYNC", Theme::cool), 1 } } },
+        };
+    }
+
+    void buildSequencer()
+    {
+        tempoKnob = knob ("tempo", "TEMPO");
+        swingKnob = knob ("swing", "SWING");
+        glideKnob = knob ("glide", "GLIDE");
+        rateSeg = make<SegmentedControl> (state, "tempoMult", juce::StringArray { "1/4", "1/2", "1x", "2x", "4x" }, "RATE");
+        dirSeg = make<SegmentedControl> (state, "seqDirection", juce::StringArray { "FWD", "BWD", "PING" }, "DIRECTION");
+        scaleCombo = make<LegendCombo> (state, "scaleType", "SCALE");
+        rootCombo = make<LegendCombo> (state, "scaleRoot", "ROOT");
+        droneChip = make<ToggleChip> (state, "drone", "DRONE", Theme::cool);
+        freezeButton.setTooltip ("Turn every lane's auto-randomize off, keeping the current pattern");
+        freezeButton.onClick = [this]
+        {
+            for (int i = 0; i < numLanes; ++i)
+                setAutoMode (i, 0, false);
+        };
+        addAndMakeVisible (freezeButton);
+
+        for (int l = 0; l < numLanes; ++l)
+        {
+            juce::StringArray ids;
+            for (int s = 1; s <= 8; ++s)
+                ids.add (laneSpecs[l].idPrefix + juce::String (s));
+            lanes.push_back (std::make_unique<StepLane> (state, ids, laneSpecs[l].snap));
+            addAndMakeVisible (*lanes.back());
+
+            rndButtons[(size_t) l] = std::make_unique<juce::TextButton> ("RND");
+            rndButtons[(size_t) l]->setTooltip ("Randomize this lane");
+            rndButtons[(size_t) l]->onClick = [this, l] { randomizeLane (l); };
+            addAndMakeVisible (*rndButtons[(size_t) l]);
+
+            autoButtons[(size_t) l] = std::make_unique<juce::TextButton> ("AUTO OFF");
+            autoButtons[(size_t) l]->setTooltip ("Auto-randomize this lane: off / every bar / 4 bars / 8 bars / random (25% per step).\n"
+                                                 "Click to cycle. Cycling back to OFF resets the lane to defaults.");
+            autoButtons[(size_t) l]->onClick = [this, l] { setAutoMode (l, (getAutoMode (l) + 1) % autoModeNames.size(), true); };
+            addAndMakeVisible (*autoButtons[(size_t) l]);
+        }
+    }
+
+    void buildBottom()
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            const juce::String n (i + 1);
+            modSrc[(size_t) i] = make<LegendCombo> (state, "modSrc" + n, "");
+            modDst[(size_t) i] = make<LegendCombo> (state, "modDst" + n, "");
+            auto s = std::make_unique<juce::Slider> (juce::Slider::LinearBar, juce::Slider::NoTextBox);
+            s->setColour (juce::Slider::trackColourId, Theme::cool);
+            s->setSliderSnapsToMousePosition (false);
+            s->setMouseDragSensitivity (200);
+            s->setVelocityModeParameters (0.35, 1, 0.0, true, juce::ModifierKeys::shiftModifier);
+            s->setDoubleClickReturnValue (true, 0.0);
+            s->setTooltip ("Mod amount - double-click to zero");
+            addAndMakeVisible (*s);
+            modAmtAtt[(size_t) i] = std::make_unique<APVTS::SliderAttachment> (state, "modAmt" + n, *s);
+            modAmt[(size_t) i] = std::move (s);
+        }
+
+        holdChip = make<ToggleChip> (state, "midiHold", "HOLD");
+        keyboard.setOctaveForMiddleC (4);
+        keyboard.setAvailableRange (36, 84);   // C2 (= the VCOs' base pitch) .. C5
+        keyboard.setScrollButtonsVisible (false);
+        addAndMakeVisible (keyboard);
+    }
+
+    //==========================================================================
+    void layoutHeader()
+    {
+        const int y = 12, h = 28;
+        int x = getWidth() - 16;
+        auto place = [&] (juce::Component& c, int w) { x -= w; c.setBounds (x, y, w, h); x -= 6; };
+        place (deleteButton, 44);
+        place (initButton, 46);
+        place (saveButton, 50);
+        place (nextButton, 28);
+        x += 4;
+        place (presetBox, 210);
+        x += 4;
+        place (prevButton, 28);
+
+        // Transport, centred
+        int tx = getWidth() / 2 - 170;
+        playChip->setBounds (tx, y, 84, h);        tx += 90;
+        trigButton.setBounds (tx, y, 54, h);       tx += 60;
+        advButton.setBounds (tx, y, 54, h);        tx += 58;
+        stepLed.setBounds (tx, y + 4, 20, 20);     tx += 28;
+        hostSyncChip->setBounds (tx, y, 108, h);
+    }
+
+    void place (juce::Component* c, juce::Rectangle<int> cell)
+    {
+        if (dynamic_cast<ToggleChip*> (c) != nullptr)
+            c->setBounds (cell.reduced (4, 0).withSizeKeepingCentre (cell.getWidth() - 8, 28).translated (0, 4));
+        else if (dynamic_cast<LegendCombo*> (c) != nullptr)
+            c->setBounds (cell.reduced (3, 0).withSizeKeepingCentre (cell.getWidth() - 6, 45));
+        else if (dynamic_cast<SegmentedControl*> (c) != nullptr)
+            c->setBounds (cell.reduced (6, 0).withTrimmedBottom (4));
+        else if (dynamic_cast<Scope*> (c) != nullptr)
+            c->setBounds (cell.reduced (2, 2));
+        else
+            c->setBounds (cell);
+    }
+
+    void layoutRow (std::vector<SectionSpec>& row, juce::Rectangle<int> area)
+    {
+        float totalUnits = 0;
+        for (auto& s : row)
+            for (auto& it : s.items)
+                totalUnits += it.units;
+
+        const int gaps = margin * (int) (row.size() - 1);
+        const int padding = 2 * 10;
+        const float unitW = (float) (area.getWidth() - gaps - padding * (int) row.size()) / totalUnits;
+
+        int x = area.getX();
+        for (size_t si = 0; si < row.size(); ++si)
+        {
+            auto& s = row[si];
+            float units = 0;
+            for (auto& it : s.items) units += it.units;
+            int w = juce::roundToInt (units * unitW) + padding;
+            if (si == row.size() - 1)
+                w = area.getRight() - x;  // absorb rounding
+
+            juce::Rectangle<int> r (x, area.getY(), w, area.getHeight());
+            sections.push_back ({ s.name, r });
+
+            auto inner = r.reduced (10, 0).withTrimmedTop (sectionHeader).withTrimmedBottom (6);
+            float cx = (float) inner.getX();
+            for (auto& it : s.items)
+            {
+                const float cw = it.units * ((float) inner.getWidth() / units);
+                place (it.comp, juce::Rectangle<float> (cx, (float) inner.getY(), cw, (float) inner.getHeight()).toNearestInt());
+                cx += cw;
+            }
+            x += w + margin;
+        }
+    }
+
+    void layoutVoice()
+    {
+        sections.clear();
+        const int w = getWidth() - 2 * margin;
+        layoutRow (row1, { margin, 60, w, 122 });
+        layoutRow (row2, { margin, 190, w, 122 });
+        layoutRow (row3, { margin, 320, w, 114 });
+    }
+
+    void layoutSequencer()
+    {
+        seqPanel = { margin, 442, getWidth() - 2 * margin, 284 };
+        sections.push_back ({ "SEQUENCER", seqPanel });
+
+        auto inner = seqPanel.reduced (12, 0).withTrimmedTop (sectionHeader + 4).withTrimmedBottom (10);
+
+        // Clock column
+        auto clock = inner.removeFromLeft (252);
+        inner.removeFromLeft (18);
+        auto knobs = clock.removeFromTop (76);
+        const int kw = knobs.getWidth() / 3;
+        tempoKnob->setBounds (knobs.removeFromLeft (kw));
+        swingKnob->setBounds (knobs.removeFromLeft (kw));
+        glideKnob->setBounds (knobs);
+        clock.removeFromTop (4);
+        rateSeg->setBounds (clock.removeFromTop (42));
+        clock.removeFromTop (4);
+        dirSeg->setBounds (clock.removeFromTop (42));
+        clock.removeFromTop (2);
+        auto combos = clock.removeFromTop (45);
+        scaleCombo->setBounds (combos.removeFromLeft (combos.getWidth() * 3 / 5).withTrimmedRight (6));
+        rootCombo->setBounds (combos);
+        clock.removeFromTop (6);
+        auto chips = clock.removeFromTop (28);
+        droneChip->setBounds (chips.removeFromLeft (chips.getWidth() / 2).withTrimmedRight (4));
+        freezeButton.setBounds (chips.withTrimmedLeft (4));
+
+        // Lane headers + lanes
+        laneHeaderArea = inner.removeFromLeft (190);
+        laneHeaderArea.removeFromTop (20);
+        inner.removeFromLeft (6);
+        stepHeaderArea = inner.removeFromTop (20);
+
+        const int laneH = inner.getHeight() / numLanes;
+        for (int l = 0; l < numLanes; ++l)
+        {
+            auto laneRow = inner.removeFromTop (laneH);
+            lanes[(size_t) l]->setBounds (laneRow);
+
+            auto hdr = laneHeaderArea.withY (laneRow.getY()).withHeight (laneH);
+            auto buttons = hdr.removeFromRight (124).reduced (0, (laneH - 24) / 2);
+            autoButtons[(size_t) l]->setBounds (buttons.removeFromRight (78));
+            buttons.removeFromRight (4);
+            rndButtons[(size_t) l]->setBounds (buttons);
+        }
+    }
+
+    void layoutBottom()
+    {
+        const int y = 734, h = 94;
+        modPanel = { margin, y, 776, h };
+        sections.push_back ({ "MOD MATRIX", modPanel });
+
+        auto inner = modPanel.reduced (12, 0).withTrimmedTop (sectionHeader + 2).withTrimmedBottom (8);
+        const int slotW = (inner.getWidth() - 20) / 2;
+        for (int i = 0; i < 4; ++i)
+        {
+            auto slot = juce::Rectangle<int> (inner.getX() + (i % 2) * (slotW + 20),
+                                              inner.getY() + (i / 2) * 32, slotW, 26);
+            slot.removeFromLeft (18);   // slot number
+            modSrc[(size_t) i]->setBounds (slot.removeFromLeft (100));
+            slot.removeFromLeft (22);   // arrow
+            modDst[(size_t) i]->setBounds (slot.removeFromLeft (104));
+            slot.removeFromLeft (8);
+            modAmt[(size_t) i]->setBounds (slot);
+        }
+
+        auto kb = juce::Rectangle<int> (modPanel.getRight() + margin, y, getWidth() - margin - (modPanel.getRight() + margin), h);
+        sections.push_back ({ "KEYBOARD", kb });
+        auto kin = kb.reduced (12, 0).withTrimmedTop (sectionHeader + 2).withTrimmedBottom (8);
+        holdChip->setBounds (kin.removeFromLeft (70).withSizeKeepingCentre (70, 28));
+        kin.removeFromLeft (10);
+        keyboard.setBounds (kin);
+        keyboard.setKeyWidth ((float) kin.getWidth() / 29.0f);  // 4 octaves of white keys + 1
+    }
+
+    //==========================================================================
+    void drawSection (juce::Graphics& g, const juce::String& name, juce::Rectangle<int> r)
+    {
+        auto rf = r.toFloat();
+        g.setGradientFill (juce::ColourGradient (Theme::panelHi, 0, rf.getY(), Theme::panel, 0, rf.getBottom(), false));
+        g.fillRoundedRectangle (rf, 7.0f);
+        g.setColour (Theme::edge);
+        g.drawRoundedRectangle (rf.reduced (0.5f), 7.0f, 1.0f);
+
+        g.setColour (Theme::accent);
+        g.fillRoundedRectangle (rf.getX() + 11, rf.getY() + 9.5f, 6, 6, 1.5f);
+        g.setColour (Theme::text.withAlpha (0.85f));
+        g.setFont (Theme::legend (10.5f));
+        g.drawText (name, r.getX() + 23, r.getY() + 4, r.getWidth() - 30, 17, juce::Justification::centredLeft, false);
+    }
+
+    void paintSequencerChrome (juce::Graphics& g)
+    {
+        // Step numbers
+        if (! lanes.empty())
+        {
+            for (int s = 0; s < 8; ++s)
+            {
+                auto cell = lanes[0]->cellBounds (s).translated ((float) lanes[0]->getX(), 0.0f);
+                auto r = juce::Rectangle<float> (cell.getX(), (float) stepHeaderArea.getY(), cell.getWidth(), (float) stepHeaderArea.getHeight());
+                const bool active = (s == displayedStep);
+                if (active)
                 {
-                    auto name = alertWindow->getTextEditorContents("name");
-                    if (name.isNotEmpty())
-                    {
-                        audioProcessor.savePreset(name);
-                        updatePresetList();
-                        for (int i = 0; i < audioProcessor.presetNames.size(); ++i)
-                        {
-                            if (audioProcessor.presetNames[i] == name)
-                            {
-                                presetBox.setSelectedItemIndex(i, juce::dontSendNotification);
-                                break;
-                            }
-                        }
-                    }
+                    g.setColour (Theme::accent);
+                    g.fillRoundedRectangle (r.withSizeKeepingCentre (26.0f, 15.0f), 7.5f);
                 }
-                delete alertWindow;
-            }), false);
-    };
-    addAndMakeVisible(savePresetButton);
+                g.setFont (Theme::legend (11.0f));
+                g.setColour (active ? Theme::bg : Theme::textDim);
+                g.drawText (juce::String (s + 1), r.toNearestInt(), juce::Justification::centred, false);
+            }
+        }
 
-    deletePresetButton.setButtonText("DEL");
-    deletePresetButton.onClick = [this]() {
+        // Lane names
+        g.setFont (Theme::legend (10.5f));
+        for (int l = 0; l < numLanes && l < (int) lanes.size(); ++l)
+        {
+            auto lr = lanes[(size_t) l]->getBounds();
+            g.setColour (getAutoMode (l) != 0 ? Theme::accent : Theme::textDim);
+            g.drawText (laneSpecs[l].name, laneHeaderArea.getX(), lr.getY(), 60, lr.getHeight(), juce::Justification::centredLeft, false);
+        }
+    }
+
+    void paintModMatrixChrome (juce::Graphics& g)
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            auto src = modSrc[(size_t) i]->getBounds();
+            g.setFont (Theme::legend (11.0f));
+            g.setColour (Theme::textFaint);
+            g.drawText (juce::String (i + 1), src.getX() - 18, src.getY(), 14, src.getHeight(), juce::Justification::centredLeft, false);
+
+            // arrow
+            const float ay = (float) src.getCentreY();
+            const float ax = (float) src.getRight() + 5;
+            juce::Path p;
+            p.startNewSubPath (ax, ay);
+            p.lineTo (ax + 12, ay);
+            p.startNewSubPath (ax + 8, ay - 4);
+            p.lineTo (ax + 12, ay);
+            p.lineTo (ax + 8, ay + 4);
+            g.setColour (Theme::cool.withAlpha (0.8f));
+            g.strokePath (p, { 1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded });
+        }
+    }
+
+    //==========================================================================
+    // Parameter helpers
+    void setParam (const juce::String& id, float value)
+    {
+        if (auto* p = state.getParameter (id))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 (value));
+            p->endChangeGesture();
+        }
+    }
+
+    void randomizeLane (int l)
+    {
+        const auto& spec = laneSpecs[l];
+        for (int s = 1; s <= 8; ++s)
+            setParam (spec.idPrefix + juce::String (s), spec.rndMin + rng.nextFloat() * (spec.rndMax - spec.rndMin));
+    }
+
+    void resetLane (int l)
+    {
+        for (int s = 1; s <= 8; ++s)
+            if (auto* p = state.getParameter (laneSpecs[l].idPrefix + juce::String (s)))
+                setParam (p->paramID, p->convertFrom0to1 (p->getDefaultValue()));
+    }
+
+    int getAutoMode (int l) const
+    {
+        return juce::jlimit (0, autoModeNames.size() - 1,
+                             (int) state.state.getProperty (juce::String ("autoRnd_") + laneSpecs[l].key, 0));
+    }
+
+    void setAutoMode (int l, int mode, bool resetWhenOff)
+    {
+        state.state.setProperty (juce::String ("autoRnd_") + laneSpecs[l].key, mode, nullptr);
+        if (mode == 0 && resetWhenOff)
+            resetLane (l);
+        autoButtons[(size_t) l]->setButtonText ("AUTO " + autoModeNames[mode]);
+        autoButtons[(size_t) l]->setToggleState (mode != 0, juce::dontSendNotification);
+        repaint (laneHeaderArea);
+    }
+
+    void runAutoRandomize (bool running, int newTriggers)
+    {
+        if (! running)
+        {
+            autoStepCounter = 0;
+            autoLastBlock.fill (0);
+            return;
+        }
+        if (newTriggers <= 0)
+            return;
+
+        autoStepCounter += newTriggers;
+        static const int blockLen[] = { 0, 8, 32, 64 };
+        for (int l = 0; l < numLanes; ++l)
+        {
+            const int mode = getAutoMode (l);
+            autoButtons[(size_t) l]->setToggleState (mode != 0, juce::dontSendNotification);
+            if (mode == 0)
+                continue;
+            if (mode == 4)
+            {
+                // 25% chance per elapsed step (counts steps the UI timer skipped)
+                const float chance = 1.0f - std::pow (0.75f, (float) newTriggers);
+                if (rng.nextFloat() < chance)
+                    randomizeLane (l);
+                continue;
+            }
+            const long long block = autoStepCounter / blockLen[mode];
+            if (block != autoLastBlock[(size_t) l])
+            {
+                autoLastBlock[(size_t) l] = block;
+                randomizeLane (l);
+            }
+        }
+    }
+
+    //==========================================================================
+    // Presets
+    void refreshPresetBox()
+    {
+        presetBox.clear (juce::dontSendNotification);
+        for (int i = 0; i < proc.presetNames.size(); ++i)
+            presetBox.addItem (proc.presetNames[i], i + 1);
+    }
+
+    void selectPresetByName (const juce::String& name)
+    {
+        shownPresetName = name;
+        const int idx = proc.presetNames.indexOf (name);
+        if (idx >= 0)
+            presetBox.setSelectedItemIndex (idx, juce::dontSendNotification);
+        else
+        {
+            presetBox.setSelectedId (0, juce::dontSendNotification);
+            presetBox.setTextWhenNothingSelected (name.isEmpty() ? "Init" : name);
+        }
+    }
+
+    void loadPreset (int idx)
+    {
+        auto name = proc.presetNames[idx];
+        proc.loadPreset (proc.presetFiles[idx]);
+        state.state.setProperty ("presetName", name, nullptr);
+        selectPresetByName (name);
+    }
+
+    void stepPreset (int delta)
+    {
+        const int n = proc.presetFiles.size();
+        if (n == 0) return;
         int idx = presetBox.getSelectedItemIndex();
-        if (idx >= 0 && idx < audioProcessor.presetFiles.size())
+        idx = idx < 0 ? (delta > 0 ? 0 : n - 1) : (idx + delta + n) % n;
+        loadPreset (idx);
+    }
+
+    void initPatch()
+    {
+        for (auto* param : proc.getParameters())
+            if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (param))
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (p->getDefaultValue());
+                p->endChangeGesture();
+            }
+        for (int l = 0; l < numLanes; ++l)
+            setAutoMode (l, 0, false);
+        state.state.setProperty ("presetName", "Init", nullptr);
+        selectPresetByName ("Init");
+    }
+
+    void savePresetDialog()
+    {
+        dialog = std::make_unique<juce::AlertWindow> ("Save Preset", "Preset name:", juce::MessageBoxIconType::NoIcon);
+        auto* w = dialog.get();
+        w->setLookAndFeel (&getLookAndFeel());
+        const auto current = state.state.getProperty ("presetName", "").toString();
+        w->addTextEditor ("name", current == "Init" ? juce::String() : current);
+        w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+        juce::Component::SafePointer<MainPanel> safe (this);
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([safe] (int result)
         {
-            auto file = audioProcessor.presetFiles[idx];
-            auto* alertWindow = new juce::AlertWindow(
-                "Delete Preset",
-                "Delete \"" + file.getFileNameWithoutExtension() + "\"?",
-                juce::MessageBoxIconType::WarningIcon);
-            alertWindow->addButton("Delete", 1);
-            alertWindow->addButton("Cancel", 0);
+            if (safe == nullptr || safe->dialog == nullptr)
+                return;
+            auto name = juce::File::createLegalFileName (safe->dialog->getTextEditorContents ("name").trim());
+            safe->dialog.reset();
+            if (result != 1 || name.isEmpty())
+                return;
+            safe->state.state.setProperty ("presetName", name, nullptr);
+            safe->proc.savePreset (name);
+            safe->refreshPresetBox();
+            safe->selectPresetByName (name);
+        }), false);
+    }
 
-            alertWindow->enterModalState(true, juce::ModalCallbackFunction::create(
-                [this, alertWindow, file](int result) {
-                    if (result == 1)
-                    {
-                        file.deleteFile();
-                        audioProcessor.refreshPresetList();
-                        updatePresetList();
-                    }
-                    delete alertWindow;
-                }), false);
-        }
-    };
-    addAndMakeVisible(deletePresetButton);
+    void deletePresetDialog()
+    {
+        const int idx = presetBox.getSelectedItemIndex();
+        if (idx < 0 || idx >= proc.presetFiles.size())
+            return;
 
-    initPresetButton.setButtonText("INIT");
-    initPresetButton.onClick = [this, &apvts]() {
-        // Reset all parameters to default values
-        for (auto* param : apvts.processor.getParameters())
+        auto file = proc.presetFiles[idx];
+        dialog = std::make_unique<juce::AlertWindow> ("Delete Preset", "Delete \"" + file.getFileNameWithoutExtension() + "\"?",
+                                                      juce::MessageBoxIconType::NoIcon);
+        auto* w = dialog.get();
+        w->setLookAndFeel (&getLookAndFeel());
+        w->addButton ("Delete", 1);
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+        juce::Component::SafePointer<MainPanel> safe (this);
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, file] (int result)
         {
-            if (auto* paramWithID = dynamic_cast<juce::RangedAudioParameter*>(param))
-                paramWithID->setValueNotifyingHost(paramWithID->getDefaultValue());
-        }
-        presetBox.setSelectedItemIndex(-1, juce::dontSendNotification);
-    };
-    addAndMakeVisible(initPresetButton);
-
-    // === ROW 1 Controls ===
-    setupRotarySlider(vcoDecaySlider, vcoDecayLabel, "VCO DECAY");
-
-    seqPitchModBox.addItem("VCO 1&2", 1);
-    seqPitchModBox.addItem("OFF", 2);
-    seqPitchModBox.addItem("VCO 2", 3);
-    addAndMakeVisible(seqPitchModBox);
-    seqPitchModLabel.setText("SEQ PITCH MOD", juce::dontSendNotification);
-    seqPitchModLabel.setJustificationType(juce::Justification::centred);
-    addAndMakeVisible(seqPitchModLabel);
-
-    setupRotarySlider(vco1EgAmtSlider, vco1EgAmtLabel, "VCO1 EG AMT");
-    setupRotarySlider(vco1FreqSlider, vco1FreqLabel, "VCO1 FREQ");
-    setupRotarySlider(vco1WaveSlider, vco1WaveLabel, "VCO1 WAVE");
-    setupRotarySlider(vco1LevelSlider, vco1LevelLabel, "VCO1 LEVEL");
-
-    setupRotarySlider(subLevelSlider, subLevelLabel, "SUB LVL");
-
-    setupRotarySlider(noiseLevelSlider, noiseLevelLabel, "NOISE LEVEL");
-    setupRotarySlider(filterCutoffSlider, filterCutoffLabel, "CUTOFF");
-
-    filterModeButton.setButtonText("HIGHPASS");
-    addAndMakeVisible(filterModeButton);
-
-    setupRotarySlider(filterResSlider, filterResLabel, "RESONANCE");
-
-    vcaEgModeButton.setButtonText("EG SLOW");
-    addAndMakeVisible(vcaEgModeButton);
-
-    setupRotarySlider(vcaLevelSlider, vcaLevelLabel, "VOLUME");
-
-    // === ROW 2 Controls ===
-    setupRotarySlider(fmAmountSlider, fmAmountLabel, "1-2 FM AMT");
-
-    hardSyncButton.setButtonText("HARDSYNC");
-    addAndMakeVisible(hardSyncButton);
-
-    setupRotarySlider(vco2EgAmtSlider, vco2EgAmtLabel, "VCO2 EG AMT");
-    setupRotarySlider(vco2FreqSlider, vco2FreqLabel, "VCO2 FREQ");
-    setupRotarySlider(vco2WaveSlider, vco2WaveLabel, "VCO2 WAVE");
-    setupRotarySlider(vco2LevelSlider, vco2LevelLabel, "VCO2 LEVEL");
-    setupRotarySlider(filterDecaySlider, filterDecayLabel, "VCF DECAY");
-    setupRotarySlider(filterEnvAmtSlider, filterEnvAmtLabel, "VCF EG AMT");
-    setupRotarySlider(noiseVcfModSlider, noiseVcfModLabel, "NOISE/VCF");
-    setupRotarySlider(vcaDecaySlider, vcaDecayLabel, "VCA DECAY");
-
-    // === DELAY Controls ===
-    setupRotarySlider(delayTimeSlider, delayTimeLabel, "DLY TIME");
-    setupRotarySlider(delayFeedbackSlider, delayFbLabel, "DLY FB");
-    setupRotarySlider(delayFilterSlider, delayFilterLabel, "DLY FILT");
-    setupRotarySlider(delayMixSlider, delayMixLabel, "DLY MIX");
-
-    // === RING MODULATOR Controls ===
-    setupRotarySlider(ringModFreqSlider, ringFreqLabel, "RING FRQ");
-    setupRotarySlider(ringModMixSlider, ringMixLabel, "RING MIX");
-
-    // === REVERB Controls ===
-    setupRotarySlider(reverbDecaySlider, reverbDecayLabel, "REVERB");
-    setupRotarySlider(reverbFilterSlider, reverbFilterLabel, "RVB FILT");
-    setupRotarySlider(reverbMixSlider, reverbMixLabel, "RVB MIX");
-
-    // === SEQUENCER Controls ===
-    setupRotarySlider(tempoSlider, tempoLabel, "TEMPO");
-
-    tempoMultBox.addItem("1/4x", 1);
-    tempoMultBox.addItem("1/2x", 2);
-    tempoMultBox.addItem("1x", 3);
-    tempoMultBox.addItem("2x", 4);
-    tempoMultBox.addItem("4x", 5);
-    addAndMakeVisible(tempoMultBox);
-    tempoMultLabel.setText("MULT", juce::dontSendNotification);
-    tempoMultLabel.setJustificationType(juce::Justification::centred);
-    tempoMultLabel.setFont(juce::Font(10.0f));
-    addAndMakeVisible(tempoMultLabel);
-
-    setupRotarySlider(swingSlider, swingLabel, "SWING");
-
-    seqDirectionBox.addItem("FWD", 1);
-    seqDirectionBox.addItem("BWD", 2);
-    seqDirectionBox.addItem("PING", 3);
-    addAndMakeVisible(seqDirectionBox);
-    seqDirLabel.setText("DIRECTION", juce::dontSendNotification);
-    seqDirLabel.setJustificationType(juce::Justification::centred);
-    seqDirLabel.setFont(juce::Font(10.0f));
-    addAndMakeVisible(seqDirLabel);
-
-    // Scale quantization controls
-    scaleTypeBox.addItem("OFF", 1);
-    scaleTypeBox.addItem("Major", 2);
-    scaleTypeBox.addItem("Minor", 3);
-    scaleTypeBox.addItem("Harm Min", 4);
-    scaleTypeBox.addItem("Pent Maj", 5);
-    scaleTypeBox.addItem("Pent Min", 6);
-    scaleTypeBox.addItem("Blues", 7);
-    scaleTypeBox.addItem("Dorian", 8);
-    scaleTypeBox.addItem("Phrygian", 9);
-    scaleTypeBox.addItem("Lydian", 10);
-    scaleTypeBox.addItem("Mixolyd", 11);
-    scaleTypeBox.addItem("Locrian", 12);
-    scaleTypeBox.addItem("WholeTn", 13);
-    addAndMakeVisible(scaleTypeBox);
-    scaleTypeLabel.setText("SCALE", juce::dontSendNotification);
-    scaleTypeLabel.setJustificationType(juce::Justification::centred);
-    scaleTypeLabel.setFont(juce::Font(10.0f));
-    addAndMakeVisible(scaleTypeLabel);
-
-    scaleRootBox.addItem("C", 1);
-    scaleRootBox.addItem("C#", 2);
-    scaleRootBox.addItem("D", 3);
-    scaleRootBox.addItem("D#", 4);
-    scaleRootBox.addItem("E", 5);
-    scaleRootBox.addItem("F", 6);
-    scaleRootBox.addItem("F#", 7);
-    scaleRootBox.addItem("G", 8);
-    scaleRootBox.addItem("G#", 9);
-    scaleRootBox.addItem("A", 10);
-    scaleRootBox.addItem("A#", 11);
-    scaleRootBox.addItem("B", 12);
-    addAndMakeVisible(scaleRootBox);
-    scaleRootLabel.setText("ROOT", juce::dontSendNotification);
-    scaleRootLabel.setJustificationType(juce::Justification::centred);
-    scaleRootLabel.setFont(juce::Font(10.0f));
-    addAndMakeVisible(scaleRootLabel);
-
-    hostSyncButton.setButtonText("SYNC");
-    hostSyncButton.setClickingTogglesState(true);
-    hostSyncButton.setColour(juce::TextButton::buttonOnColourId, juce::Colours::orange);
-    addAndMakeVisible(hostSyncButton);
-
-    seqRunButton.setButtonText("RUN");
-    seqRunButton.setClickingTogglesState(true);
-    seqRunButton.setColour(juce::TextButton::buttonOnColourId, juce::Colours::green);
-    addAndMakeVisible(seqRunButton);
-
-    stopButton.setButtonText("STOP");
-    stopButton.onClick = [this]() {
-        seqRunButton.setToggleState(false, juce::sendNotification);
-    };
-    addAndMakeVisible(stopButton);
-
-    freezeButton.setButtonText("FREEZE");
-    freezeButton.onClick = [this]() {
-        autoRndPitchBox.setSelectedId(1, juce::sendNotification);
-        autoRndVelBox.setSelectedId(1, juce::sendNotification);
-        autoRndPanBox.setSelectedId(1, juce::sendNotification);
-        autoRndWaveBox.setSelectedId(1, juce::sendNotification);
-        autoRndRingBox.setSelectedId(1, juce::sendNotification);
-        autoRndDelayPitchBox.setSelectedId(1, juce::sendNotification);
-    };
-    addAndMakeVisible(freezeButton);
-
-    pitchLabel.setText("PITCH", juce::dontSendNotification);
-    pitchLabel.setJustificationType(juce::Justification::centredRight);
-    addAndMakeVisible(pitchLabel);
-
-    velocityLabel.setText("VEL", juce::dontSendNotification);
-    velocityLabel.setJustificationType(juce::Justification::centredRight);
-    addAndMakeVisible(velocityLabel);
-
-    panLabel.setText("PAN", juce::dontSendNotification);
-    panLabel.setJustificationType(juce::Justification::centredRight);
-    addAndMakeVisible(panLabel);
-
-    waveLabel.setText("WAVE", juce::dontSendNotification);
-    waveLabel.setJustificationType(juce::Justification::centredRight);
-    addAndMakeVisible(waveLabel);
-
-    ringLabel.setText("RING", juce::dontSendNotification);
-    ringLabel.setJustificationType(juce::Justification::centredRight);
-    addAndMakeVisible(ringLabel);
-
-    delayPitchLabel.setText("DLY", juce::dontSendNotification);
-    delayPitchLabel.setJustificationType(juce::Justification::centredRight);
-    addAndMakeVisible(delayPitchLabel);
-
-    // Randomize buttons
-    randomPitchButton.setButtonText("RND");
-    randomPitchButton.onClick = [this]() {
-        for (int i = 0; i < 8; ++i)
-            seqPitchSliders[i].setValue(rng.nextFloat() * 48.0f - 24.0f, juce::sendNotification);
-    };
-    addAndMakeVisible(randomPitchButton);
-
-    randomVelButton.setButtonText("RND");
-    randomVelButton.onClick = [this]() {
-        for (int i = 0; i < 8; ++i)
-            seqVelSliders[i].setValue(rng.nextFloat(), juce::sendNotification);
-    };
-    addAndMakeVisible(randomVelButton);
-
-    randomPanButton.setButtonText("RND");
-    randomPanButton.onClick = [this]() {
-        for (int i = 0; i < 8; ++i)
-            seqPanSliders[i].setValue(rng.nextFloat() * 2.0f - 1.0f, juce::sendNotification);
-    };
-    addAndMakeVisible(randomPanButton);
-
-    randomWaveButton.setButtonText("RND");
-    randomWaveButton.onClick = [this]() {
-        for (int i = 0; i < 8; ++i)
-            seqWaveSliders[i].setValue(rng.nextFloat(), juce::sendNotification);
-    };
-    addAndMakeVisible(randomWaveButton);
-
-    randomRingButton.setButtonText("RND");
-    randomRingButton.onClick = [this]() {
-        for (int i = 0; i < 8; ++i)
-            seqRingModSliders[i].setValue(rng.nextFloat(), juce::sendNotification);
-    };
-    addAndMakeVisible(randomRingButton);
-
-    randomDelayPitchButton.setButtonText("RND");
-    randomDelayPitchButton.onClick = [this]() {
-        for (int i = 0; i < 8; ++i)
-            seqDelayPitchSliders[i].setValue(rng.nextFloat() * 48.0f - 24.0f, juce::sendNotification);
-    };
-    addAndMakeVisible(randomDelayPitchButton);
-
-    // Auto-randomize dropdowns
-    setupAutoRndComboBox(autoRndPitchBox);
-    setupAutoRndComboBox(autoRndVelBox);
-    setupAutoRndComboBox(autoRndPanBox);
-    setupAutoRndComboBox(autoRndWaveBox);
-    setupAutoRndComboBox(autoRndRingBox);
-    setupAutoRndComboBox(autoRndDelayPitchBox);
-
-    // Auto-randomize dropdowns - reset knobs to defaults when set to "off"
-    autoRndPitchBox.onChange = [this]() {
-        if (autoRndPitchBox.getSelectedId() == 1)
-            for (int i = 0; i < 8; ++i) seqPitchSliders[i].setValue(0.0, juce::sendNotification);
-    };
-    autoRndVelBox.onChange = [this]() {
-        if (autoRndVelBox.getSelectedId() == 1)
-            for (int i = 0; i < 8; ++i) seqVelSliders[i].setValue(0.8, juce::sendNotification);
-    };
-    autoRndPanBox.onChange = [this]() {
-        if (autoRndPanBox.getSelectedId() == 1)
-            for (int i = 0; i < 8; ++i) seqPanSliders[i].setValue(0.0, juce::sendNotification);
-    };
-    autoRndWaveBox.onChange = [this]() {
-        if (autoRndWaveBox.getSelectedId() == 1)
-            for (int i = 0; i < 8; ++i) seqWaveSliders[i].setValue(0.33, juce::sendNotification);
-    };
-    autoRndRingBox.onChange = [this]() {
-        if (autoRndRingBox.getSelectedId() == 1)
-            for (int i = 0; i < 8; ++i) seqRingModSliders[i].setValue(0.5, juce::sendNotification);
-    };
-    autoRndDelayPitchBox.onChange = [this]() {
-        if (autoRndDelayPitchBox.getSelectedId() == 1)
-            for (int i = 0; i < 8; ++i) seqDelayPitchSliders[i].setValue(0.0, juce::sendNotification);
-    };
-
-    for (int i = 0; i < 8; ++i)
-    {
-        setupSmallRotarySlider(seqPitchSliders[i]);
-        setupSmallRotarySlider(seqVelSliders[i]);
-        setupSmallRotarySlider(seqPanSliders[i]);
-        setupSmallRotarySlider(seqWaveSliders[i]);
-        setupSmallRotarySlider(seqRingModSliders[i]);
-        setupSmallRotarySlider(seqDelayPitchSliders[i]);
-
-        stepIndicators[i].setText(juce::String(i + 1), juce::dontSendNotification);
-        stepIndicators[i].setJustificationType(juce::Justification::centred);
-        addAndMakeVisible(stepIndicators[i]);
+            if (safe == nullptr)
+                return;
+            safe->dialog.reset();
+            if (result != 1)
+                return;
+            file.deleteFile();
+            safe->proc.refreshPresetList();
+            safe->refreshPresetBox();
+            safe->state.state.setProperty ("presetName", "Init", nullptr);
+            safe->selectPresetByName ("Init");
+        }), false);
     }
 
-    // === Create Attachments ===
-    vcoDecayAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "vcoDecay", vcoDecaySlider);
-    seqPitchModAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, "seqPitchMod", seqPitchModBox);
-    vco1EgAmtAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "vco1EgAmt", vco1EgAmtSlider);
-    vco1FreqAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "vco1Freq", vco1FreqSlider);
-    vco1WaveAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "vco1Wave", vco1WaveSlider);
-    vco1LevelAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "vco1Level", vco1LevelSlider);
-    subLevelAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "subLevel", subLevelSlider);
-    noiseLevelAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "noiseLevel", noiseLevelSlider);
-    filterCutoffAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "filterCutoff", filterCutoffSlider);
-    filterModeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, "filterMode", filterModeButton);
-    filterResAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "filterRes", filterResSlider);
-    vcaEgModeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, "vcaEgMode", vcaEgModeButton);
-    vcaLevelAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "vcaLevel", vcaLevelSlider);
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainPanel)
+};
 
-    fmAmountAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "fmAmount", fmAmountSlider);
-    hardSyncAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, "hardSync", hardSyncButton);
-    vco2EgAmtAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "vco2EgAmt", vco2EgAmtSlider);
-    vco2FreqAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "vco2Freq", vco2FreqSlider);
-    vco2WaveAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "vco2Wave", vco2WaveSlider);
-    vco2LevelAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "vco2Level", vco2LevelSlider);
-    filterDecayAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "filterDecay", filterDecaySlider);
-    filterEnvAmtAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "filterEnvAmt", filterEnvAmtSlider);
-    noiseVcfModAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "noiseVcfMod", noiseVcfModSlider);
-    vcaDecayAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "vcaDecay", vcaDecaySlider);
+//==============================================================================
+DFAMSynthAudioProcessorEditor::DFAMSynthAudioProcessorEditor (DFAMSynthAudioProcessor& p)
+    : AudioProcessorEditor (&p), audioProcessor (p)
+{
+    setLookAndFeel (&lookAndFeel);
+    tooltipWindow.setLookAndFeel (&lookAndFeel);
 
-    tempoAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "tempo", tempoSlider);
-    tempoMultAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, "tempoMult", tempoMultBox);
-    seqRunAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, "seqRun", seqRunButton);
+    panel = std::make_unique<MainPanel> (p);
+    addAndMakeVisible (*panel);
 
-    // Delay attachments
-    delayTimeAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "delayTime", delayTimeSlider);
-    delayFeedbackAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "delayFeedback", delayFeedbackSlider);
-    delayFilterAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "delayFilter", delayFilterSlider);
-    delayMixAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "delayMix", delayMixSlider);
+    setResizable (true, true);
+    getConstrainer()->setFixedAspectRatio ((double) designWidth / (double) designHeight);
+    setResizeLimits (designWidth / 2, designHeight / 2, designWidth * 2, designHeight * 2);
+    setSize (designWidth, designHeight);
 
-    // Reverb attachments
-    reverbDecayAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "reverbDecay", reverbDecaySlider);
-    reverbFilterAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "reverbFilter", reverbFilterSlider);
-    reverbMixAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "reverbMix", reverbMixSlider);
-
-    // Ring modulator attachments
-    ringModFreqAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "ringModFreq", ringModFreqSlider);
-    ringModMixAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "ringModMix", ringModMixSlider);
-
-    // Sequencer swing/direction attachments
-    swingAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "swing", swingSlider);
-    seqDirectionAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, "seqDirection", seqDirectionBox);
-    hostSyncAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, "hostSync", hostSyncButton);
-
-    // Glide slider
-    glideSlider.setSliderStyle(juce::Slider::LinearHorizontal);
-    glideSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    addAndMakeVisible(glideSlider);
-    glideLabel.setText("GLIDE", juce::dontSendNotification);
-    glideLabel.setJustificationType(juce::Justification::centredRight);
-    addAndMakeVisible(glideLabel);
-    glideAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "glide", glideSlider);
-
-    // Drone button
-    droneButton.setButtonText("DRONE");
-    droneButton.setClickingTogglesState(true);
-    droneButton.setColour(juce::TextButton::buttonOnColourId, juce::Colours::purple);
-    addAndMakeVisible(droneButton);
-    droneAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, "drone", droneButton);
-
-    // Scale quantization attachments
-    scaleTypeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, "scaleType", scaleTypeBox);
-    scaleRootAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, "scaleRoot", scaleRootBox);
-
-    // === MOD MATRIX Setup ===
-    // LFO controls
-    setupRotarySlider(lfoRateSlider, lfoRateLabel, "LFO RATE");
-
-    lfoWaveBox.addItem("Sine", 1);
-    lfoWaveBox.addItem("Triangle", 2);
-    lfoWaveBox.addItem("Square", 3);
-    lfoWaveBox.addItem("Saw Up", 4);
-    lfoWaveBox.addItem("Saw Dn", 5);
-    lfoWaveBox.addItem("S&H", 6);
-    addAndMakeVisible(lfoWaveBox);
-    lfoWaveLabel.setText("LFO WAVE", juce::dontSendNotification);
-    lfoWaveLabel.setJustificationType(juce::Justification::centred);
-    lfoWaveLabel.setFont(juce::Font(10.0f));
-    addAndMakeVisible(lfoWaveLabel);
-
-    lfoSyncButton.setButtonText("SYNC");
-    lfoSyncButton.setClickingTogglesState(true);
-    addAndMakeVisible(lfoSyncButton);
-
-    // Mod slots
-    modMatrixLabel.setText("MOD MATRIX", juce::dontSendNotification);
-    modMatrixLabel.setJustificationType(juce::Justification::centred);
-    modMatrixLabel.setFont(juce::Font(11.0f, juce::Font::bold));
-    addAndMakeVisible(modMatrixLabel);
-
-    for (int i = 0; i < 4; ++i)
-    {
-        // Source dropdown
-        modSrcBoxes[i].addItem("OFF", 1);
-        modSrcBoxes[i].addItem("LFO", 2);
-        modSrcBoxes[i].addItem("PitchEnv", 3);
-        modSrcBoxes[i].addItem("FiltEnv", 4);
-        modSrcBoxes[i].addItem("VCAEnv", 5);
-        modSrcBoxes[i].addItem("Velocity", 6);
-        modSrcBoxes[i].addItem("Random", 7);
-        addAndMakeVisible(modSrcBoxes[i]);
-
-        // Destination dropdown
-        modDstBoxes[i].addItem("OFF", 1);
-        modDstBoxes[i].addItem("Flt Cut", 2);
-        modDstBoxes[i].addItem("Flt Res", 3);
-        modDstBoxes[i].addItem("VCO1Pit", 4);
-        modDstBoxes[i].addItem("VCO2Pit", 5);
-        modDstBoxes[i].addItem("RingFrq", 6);
-        modDstBoxes[i].addItem("Pan", 7);
-        modDstBoxes[i].addItem("VCO1Lvl", 8);
-        modDstBoxes[i].addItem("VCO2Lvl", 9);
-        modDstBoxes[i].addItem("VCADecay", 10);
-        modDstBoxes[i].addItem("NoiseVCF", 11);
-        modDstBoxes[i].addItem("VCFDecay", 12);
-        modDstBoxes[i].addItem("FM Amt", 13);
-        addAndMakeVisible(modDstBoxes[i]);
-
-        // Amount slider
-        modAmtSliders[i].setSliderStyle(juce::Slider::LinearHorizontal);
-        modAmtSliders[i].setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-        addAndMakeVisible(modAmtSliders[i]);
-    }
-
-    // LFO attachments
-    lfoRateAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "lfoRate", lfoRateSlider);
-    lfoWaveAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, "lfoWave", lfoWaveBox);
-    lfoSyncAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, "lfoSync", lfoSyncButton);
-
-    // Mod slot attachments
-    for (int i = 0; i < 4; ++i)
-    {
-        juce::String num = juce::String(i + 1);
-        modSrcAtts[i] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, "modSrc" + num, modSrcBoxes[i]);
-        modDstAtts[i] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, "modDst" + num, modDstBoxes[i]);
-        modAmtAtts[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "modAmt" + num, modAmtSliders[i]);
-    }
-
-    // MIDI Keyboard
-    midiKeyboard.setOctaveForMiddleC(4);
-    addAndMakeVisible(midiKeyboard);
-
-    // MIDI Hold button
-    midiHoldButton.setButtonText("HOLD");
-    midiHoldButton.setClickingTogglesState(true);
-    midiHoldButton.setColour(juce::TextButton::buttonOnColourId, juce::Colours::orange);
-    addAndMakeVisible(midiHoldButton);
-    midiHoldAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, "midiHold", midiHoldButton);
-
-    for (int i = 0; i < 8; ++i)
-    {
-        seqPitchAtts[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
-            apvts, "seqPitch" + juce::String(i + 1), seqPitchSliders[i]);
-        seqVelAtts[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
-            apvts, "seqVel" + juce::String(i + 1), seqVelSliders[i]);
-        seqPanAtts[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
-            apvts, "seqPan" + juce::String(i + 1), seqPanSliders[i]);
-        seqWaveAtts[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
-            apvts, "seqWave_" + juce::String(i + 1), seqWaveSliders[i]);
-        seqRingModAtts[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
-            apvts, "seqRingMod_" + juce::String(i + 1), seqRingModSliders[i]);
-        seqDelayPitchAtts[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
-            apvts, "seqDelayPitch_" + juce::String(i + 1), seqDelayPitchSliders[i]);
-    }
-
-    startTimerHz(30);
-    setSize(1150, 920);
+    startTimerHz (30);
 }
 
 DFAMSynthAudioProcessorEditor::~DFAMSynthAudioProcessorEditor()
 {
     stopTimer();
+    tooltipWindow.setLookAndFeel (nullptr);
+    panel = nullptr;
+    setLookAndFeel (nullptr);
 }
 
-void DFAMSynthAudioProcessorEditor::setupRotarySlider(juce::Slider& slider, juce::Label& label, const juce::String& text)
+void DFAMSynthAudioProcessorEditor::paint (juce::Graphics& g)
 {
-    slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-    slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 60, 18);
-    slider.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-    slider.setNumDecimalPlacesToDisplay(2);
-    addAndMakeVisible(slider);
-
-    label.setText(text, juce::dontSendNotification);
-    label.setJustificationType(juce::Justification::centred);
-    label.setFont(juce::Font(11.0f));
-    addAndMakeVisible(label);
-}
-
-void DFAMSynthAudioProcessorEditor::setupSmallRotarySlider(juce::Slider& slider)
-{
-    slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-    slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    addAndMakeVisible(slider);
-}
-
-void DFAMSynthAudioProcessorEditor::setupAutoRndComboBox(juce::ComboBox& box)
-{
-    box.addItem("off", 1);
-    box.addItem("1", 2);
-    box.addItem("4", 3);
-    box.addItem("8", 4);
-    box.addItem("rnd", 5);
-    box.setSelectedId(1);
-    addAndMakeVisible(box);
-}
-
-void DFAMSynthAudioProcessorEditor::updatePresetList()
-{
-    presetBox.clear(juce::dontSendNotification);
-
-    auto& names = audioProcessor.presetNames;
-    if (names.isEmpty())
-    {
-        presetBox.addItem("(no presets)", 1);
-        presetBox.setSelectedItemIndex(0, juce::dontSendNotification);
-    }
-    else
-    {
-        for (int i = 0; i < names.size(); ++i)
-            presetBox.addItem(names[i], i + 1);
-    }
-}
-
-void DFAMSynthAudioProcessorEditor::checkAutoRandomize()
-{
-    int currentStep = audioProcessor.getCurrentSequencerStep();
-    bool running = audioProcessor.isSequencerRunning();
-
-    if (!running)
-    {
-        lastSeqStep = -1;
-        stepCounter = 0;
-        return;
-    }
-
-    // Detect step change
-    if (currentStep != lastSeqStep)
-    {
-        lastSeqStep = currentStep;
-        stepCounter++;
-
-        auto shouldRandomize = [&](juce::ComboBox& box) -> bool {
-            int sel = box.getSelectedId();
-            if (sel == 1) return false;        // off
-            if (sel == 2) return (stepCounter % 8) == 0;   // every 1 cycle (8 steps)
-            if (sel == 3) return (stepCounter % 32) == 0;  // every 4 cycles (32 steps)
-            if (sel == 4) return (stepCounter % 64) == 0;  // every 8 cycles (64 steps)
-            if (sel == 5) return rng.nextFloat() < 0.25f;  // random chance
-            return false;
-        };
-
-        if (shouldRandomize(autoRndPitchBox))
-        {
-            for (int i = 0; i < 8; ++i)
-                seqPitchSliders[i].setValue(rng.nextFloat() * 48.0f - 24.0f, juce::sendNotification);
-        }
-
-        if (shouldRandomize(autoRndVelBox))
-        {
-            for (int i = 0; i < 8; ++i)
-                seqVelSliders[i].setValue(rng.nextFloat(), juce::sendNotification);
-        }
-
-        if (shouldRandomize(autoRndPanBox))
-        {
-            for (int i = 0; i < 8; ++i)
-                seqPanSliders[i].setValue(rng.nextFloat() * 2.0f - 1.0f, juce::sendNotification);
-        }
-
-        if (shouldRandomize(autoRndWaveBox))
-        {
-            for (int i = 0; i < 8; ++i)
-                seqWaveSliders[i].setValue(rng.nextFloat(), juce::sendNotification);
-        }
-
-        if (shouldRandomize(autoRndRingBox))
-        {
-            for (int i = 0; i < 8; ++i)
-                seqRingModSliders[i].setValue(rng.nextFloat(), juce::sendNotification);
-        }
-
-        if (shouldRandomize(autoRndDelayPitchBox))
-        {
-            for (int i = 0; i < 8; ++i)
-                seqDelayPitchSliders[i].setValue(rng.nextFloat() * 48.0f - 24.0f, juce::sendNotification);
-        }
-    }
-}
-
-void DFAMSynthAudioProcessorEditor::paint(juce::Graphics& g)
-{
-    g.fillAll(juce::Colour(25, 25, 30));
-
-    // Title bar background
-    g.setColour(juce::Colour(35, 35, 40));
-    g.fillRect(0, 0, getWidth(), 45);
-
-    // Title
-    g.setColour(juce::Colours::white);
-    g.setFont(juce::Font(22.0f, juce::Font::bold));
-    g.drawText("Drummer from the better Father", 0, 8, getWidth(), 30, juce::Justification::centred);
-
-    // Row backgrounds
-    g.setColour(juce::Colour(40, 40, 45));
-    g.fillRoundedRectangle(8.0f, 50.0f, (float)getWidth() - 16, 115.0f, 6);      // Row 1: OSC1
-    g.fillRoundedRectangle(8.0f, 170.0f, (float)getWidth() - 16, 115.0f, 6);     // Row 2: OSC2
-    g.fillRoundedRectangle(8.0f, 290.0f, (float)getWidth() - 16, 115.0f, 6);     // Row 3: FX + LFO
-    g.fillRoundedRectangle(8.0f, 410.0f, (float)getWidth() - 16, 45.0f, 6);      // Row 4: Transport
-    g.fillRoundedRectangle(8.0f, 460.0f, (float)getWidth() - 16, 265.0f, 6);     // Row 5: Sequencer
-    g.fillRoundedRectangle(8.0f, 730.0f, (float)getWidth() - 16, 110.0f, 6);     // Row 6: Mod Matrix (doubled height)
-    g.fillRoundedRectangle(8.0f, 845.0f, (float)getWidth() - 16, 65.0f, 6);      // Row 7: MIDI Keyboard
-
-    // Section dividers in FX row
-    g.setColour(juce::Colour(55, 55, 60));
-    g.fillRect(400, 300, 2, 95);   // After Delay
-    g.fillRect(600, 300, 2, 95);   // After Ring Mod
-
-    // Section labels in FX row
-    g.setColour(juce::Colour(140, 140, 150));
-    g.setFont(11.0f);
-    g.drawText("DELAY", 20, 293, 60, 14, juce::Justification::centredLeft);
-    g.drawText("RING MOD", 415, 293, 80, 14, juce::Justification::centredLeft);
-    g.drawText("REVERB", 615, 293, 70, 14, juce::Justification::centredLeft);
-
-    // Horizontal lines between sequencer lanes
-    g.setColour(juce::Colour(50, 50, 55));
-    const int seqY = 460;
-    const int seqRowH = 42;
-    const int stepW = 100;
-    const int stepStartX = 85 + 55 + 20;  // seqCtrlW + seqLabelW + 20
-    const int lineStartX = stepStartX;
-    const int lineEndX = stepStartX + 8 * stepW - 10;
-
-    // Horizontal lines between lanes
-    for (int i = 1; i < 6; ++i)
-    {
-        int y = seqY + 22 + seqRowH * i - 2;
-        g.drawLine((float)lineStartX, (float)y, (float)lineEndX, (float)y, 1.0f);
-    }
-
-    // Vertical lines between steps
-    for (int i = 1; i < 8; ++i)
-    {
-        int x = stepStartX + i * stepW - 5;  // Between steps
-        g.drawLine((float)x, (float)(seqY + 22), (float)x, (float)(seqY + 22 + seqRowH * 6 - 4), 1.0f);
-    }
+    g.fillAll (Theme::bg);
 }
 
 void DFAMSynthAudioProcessorEditor::resized()
 {
-    const int knobW = 85;
-    const int knobH = 75;
-    const int labelH = 15;
-    const int margin = 15;
-    const int colW = knobW + 12;
-
-    int row1Y = 55;     // OSC1
-    int row2Y = 175;    // OSC2
-    int row3Y = 295;    // FX + LFO
-    int transY = 415;   // Transport row
-    int seqY = 465;     // Sequencer
-    int modY = 735;     // Mod Matrix
-
-    // === PRESET Controls (top right in title bar) ===
-    presetBox.setBounds(getWidth() - 320, 10, 160, 26);
-    initPresetButton.setBounds(getWidth() - 155, 10, 45, 26);
-    savePresetButton.setBounds(getWidth() - 105, 10, 45, 26);
-    deletePresetButton.setBounds(getWidth() - 55, 10, 45, 26);
-
-    // === ROW 1: OSC1 + Filter + Noise ===
-    int x = margin;
-
-    vcoDecayLabel.setBounds(x, row1Y, knobW, labelH);
-    vcoDecaySlider.setBounds(x, row1Y + labelH, knobW, knobH);
-    x += colW;
-
-    seqPitchModLabel.setBounds(x, row1Y, knobW, labelH);
-    seqPitchModBox.setBounds(x + 8, row1Y + labelH + 25, knobW - 16, 26);
-    x += colW;
-
-    vco1EgAmtLabel.setBounds(x, row1Y, knobW, labelH);
-    vco1EgAmtSlider.setBounds(x, row1Y + labelH, knobW, knobH);
-    x += colW;
-
-    vco1FreqLabel.setBounds(x, row1Y, knobW, labelH);
-    vco1FreqSlider.setBounds(x, row1Y + labelH, knobW, knobH);
-    x += colW;
-
-    vco1WaveLabel.setBounds(x, row1Y, knobW, labelH);
-    vco1WaveSlider.setBounds(x, row1Y + labelH, knobW, knobH);
-    x += colW;
-
-    vco1LevelLabel.setBounds(x, row1Y, knobW, labelH);
-    vco1LevelSlider.setBounds(x, row1Y + labelH, knobW, knobH);
-    x += colW;
-
-    subLevelLabel.setBounds(x, row1Y, knobW, labelH);
-    subLevelSlider.setBounds(x, row1Y + labelH, knobW, knobH);
-    x += colW;
-
-    noiseLevelLabel.setBounds(x, row1Y, knobW, labelH);
-    noiseLevelSlider.setBounds(x, row1Y + labelH, knobW, knobH);
-    x += colW;
-
-    filterCutoffLabel.setBounds(x, row1Y, knobW, labelH);
-    filterCutoffSlider.setBounds(x, row1Y + labelH, knobW, knobH);
-    filterModeButton.setBounds(x + 8, row1Y + labelH + knobH + 2, knobW - 16, 20);
-    x += colW;
-
-    filterResLabel.setBounds(x, row1Y, knobW, labelH);
-    filterResSlider.setBounds(x, row1Y + labelH, knobW, knobH);
-    x += colW;
-
-    vcaLevelLabel.setBounds(x, row1Y, knobW, labelH);
-    vcaLevelSlider.setBounds(x, row1Y + labelH, knobW, knobH);
-    vcaEgModeButton.setBounds(x + 8, row1Y + labelH + knobH + 2, knobW - 16, 20);
-
-    // === ROW 2: OSC2 + VCF + Decay ===
-    x = margin;
-
-    fmAmountLabel.setBounds(x, row2Y, knobW, labelH);
-    fmAmountSlider.setBounds(x, row2Y + labelH, knobW, knobH);
-    hardSyncButton.setBounds(x + 8, row2Y + labelH + knobH + 2, knobW - 16, 20);
-    x += colW;
-
-    vco2EgAmtLabel.setBounds(x, row2Y, knobW, labelH);
-    vco2EgAmtSlider.setBounds(x, row2Y + labelH, knobW, knobH);
-    x += colW;
-
-    vco2FreqLabel.setBounds(x, row2Y, knobW, labelH);
-    vco2FreqSlider.setBounds(x, row2Y + labelH, knobW, knobH);
-    x += colW;
-
-    vco2WaveLabel.setBounds(x, row2Y, knobW, labelH);
-    vco2WaveSlider.setBounds(x, row2Y + labelH, knobW, knobH);
-    x += colW;
-
-    vco2LevelLabel.setBounds(x, row2Y, knobW, labelH);
-    vco2LevelSlider.setBounds(x, row2Y + labelH, knobW, knobH);
-    x += colW;
-
-    x += colW; // gap
-
-    filterDecayLabel.setBounds(x, row2Y, knobW, labelH);
-    filterDecaySlider.setBounds(x, row2Y + labelH, knobW, knobH);
-    x += colW;
-
-    filterEnvAmtLabel.setBounds(x, row2Y, knobW, labelH);
-    filterEnvAmtSlider.setBounds(x, row2Y + labelH, knobW, knobH);
-    x += colW;
-
-    noiseVcfModLabel.setBounds(x, row2Y, knobW, labelH);
-    noiseVcfModSlider.setBounds(x, row2Y + labelH, knobW, knobH);
-    x += colW;
-
-    vcaDecayLabel.setBounds(x, row2Y, knobW, labelH);
-    vcaDecaySlider.setBounds(x, row2Y + labelH, knobW, knobH);
-
-    // === ROW 3: FX (Delay | Ring Mod | Reverb | LFO) ===
-    x = margin;
-
-    // DELAY
-    delayTimeLabel.setBounds(x, row3Y + 12, knobW, labelH);
-    delayTimeSlider.setBounds(x, row3Y + 12 + labelH, knobW, knobH);
-    x += colW;
-
-    delayFbLabel.setBounds(x, row3Y + 12, knobW, labelH);
-    delayFeedbackSlider.setBounds(x, row3Y + 12 + labelH, knobW, knobH);
-    x += colW;
-
-    delayFilterLabel.setBounds(x, row3Y + 12, knobW, labelH);
-    delayFilterSlider.setBounds(x, row3Y + 12 + labelH, knobW, knobH);
-    x += colW;
-
-    delayMixLabel.setBounds(x, row3Y + 12, knobW, labelH);
-    delayMixSlider.setBounds(x, row3Y + 12 + labelH, knobW, knobH);
-    x += colW + 15;
-
-    // RING MODULATOR
-    ringFreqLabel.setBounds(x, row3Y + 12, knobW, labelH);
-    ringModFreqSlider.setBounds(x, row3Y + 12 + labelH, knobW, knobH);
-    x += colW;
-
-    ringMixLabel.setBounds(x, row3Y + 12, knobW, labelH);
-    ringModMixSlider.setBounds(x, row3Y + 12 + labelH, knobW, knobH);
-    x += colW + 15;
-
-    // REVERB
-    reverbDecayLabel.setBounds(x, row3Y + 12, knobW, labelH);
-    reverbDecaySlider.setBounds(x, row3Y + 12 + labelH, knobW, knobH);
-    x += colW;
-
-    reverbFilterLabel.setBounds(x, row3Y + 12, knobW, labelH);
-    reverbFilterSlider.setBounds(x, row3Y + 12 + labelH, knobW, knobH);
-    x += colW;
-
-    reverbMixLabel.setBounds(x, row3Y + 12, knobW, labelH);
-    reverbMixSlider.setBounds(x, row3Y + 12 + labelH, knobW, knobH);
-    x += colW + 15;
-
-    // LFO controls moved to Mod Matrix section below
-
-    // === TRANSPORT ROW ===
-    x = margin;
-    seqRunButton.setBounds(x, transY + 8, 70, 28);
-    x += 80;
-    hostSyncButton.setBounds(x, transY + 8, 70, 28);
-    x += 80;
-    stopButton.setBounds(x, transY + 8, 70, 28);
-    x += 80;
-    freezeButton.setBounds(x, transY + 8, 70, 28);
-    x += 100;
-
-    // Scale controls in transport row (aligned with buttons)
-    scaleTypeLabel.setBounds(x, transY + 12, 50, 20);
-    scaleTypeBox.setBounds(x + 55, transY + 8, 100, 28);
-    x += 170;
-
-    scaleRootLabel.setBounds(x, transY + 12, 45, 20);
-    scaleRootBox.setBounds(x + 50, transY + 8, 70, 28);
-    x += 140;
-
-    // Glide slider and Drone button
-    glideLabel.setBounds(x, transY + 12, 50, 20);
-    glideSlider.setBounds(x + 55, transY + 10, 100, 24);
-    droneButton.setBounds(x + 160, transY + 8, 70, 28);
-
-    // === SEQUENCER Layout ===
-    const int seqRowH = 42;
-    const int seqLabelW = 55;
-    const int seqCtrlW = 85;
-    const int stepW = 100;
-    const int stepStartX = seqCtrlW + seqLabelW + 20;
-    const int rndBtnW = 42;
-    const int autoRndW = 55;
-
-    // Left controls column (Tempo, Tempo Mult, Swing, Direction)
-    int ctrlX = margin;
-    int ctrlY = seqY + 5;
-
-    tempoLabel.setBounds(ctrlX, ctrlY, seqCtrlW, labelH);
-    tempoSlider.setBounds(ctrlX, ctrlY + labelH, seqCtrlW, 50);
-    ctrlY += 68;
-
-    tempoMultLabel.setBounds(ctrlX, ctrlY, seqCtrlW, labelH);
-    tempoMultBox.setBounds(ctrlX, ctrlY + labelH, seqCtrlW, 24);
-    ctrlY += 45;
-
-    swingLabel.setBounds(ctrlX, ctrlY, seqCtrlW, labelH);
-    swingSlider.setBounds(ctrlX, ctrlY + labelH, seqCtrlW, 50);
-    ctrlY += 68;
-
-    seqDirLabel.setBounds(ctrlX, ctrlY, seqCtrlW, labelH);
-    seqDirectionBox.setBounds(ctrlX, ctrlY + labelH, seqCtrlW, 24);
-
-    // Row labels
-    int rowY = seqY + 20;
-    pitchLabel.setBounds(seqCtrlW + 15, rowY, seqLabelW, 20);
-    rowY += seqRowH;
-    velocityLabel.setBounds(seqCtrlW + 15, rowY, seqLabelW, 20);
-    rowY += seqRowH;
-    panLabel.setBounds(seqCtrlW + 15, rowY, seqLabelW, 20);
-    rowY += seqRowH;
-    waveLabel.setBounds(seqCtrlW + 15, rowY, seqLabelW, 20);
-    rowY += seqRowH;
-    ringLabel.setBounds(seqCtrlW + 15, rowY, seqLabelW, 20);
-    rowY += seqRowH;
-    delayPitchLabel.setBounds(seqCtrlW + 15, rowY, seqLabelW, 20);
-
-    // Step indicators and sliders
-    for (int i = 0; i < 8; ++i)
-    {
-        int sx = stepStartX + i * stepW;
-        stepIndicators[i].setBounds(sx, seqY + 2, stepW - 10, 20);
-        seqPitchSliders[i].setBounds(sx, seqY + 22, stepW - 10, seqRowH - 4);
-        seqVelSliders[i].setBounds(sx, seqY + 22 + seqRowH, stepW - 10, seqRowH - 4);
-        seqPanSliders[i].setBounds(sx, seqY + 22 + seqRowH * 2, stepW - 10, seqRowH - 4);
-        seqWaveSliders[i].setBounds(sx, seqY + 22 + seqRowH * 3, stepW - 10, seqRowH - 4);
-        seqRingModSliders[i].setBounds(sx, seqY + 22 + seqRowH * 4, stepW - 10, seqRowH - 4);
-        seqDelayPitchSliders[i].setBounds(sx, seqY + 22 + seqRowH * 5, stepW - 10, seqRowH - 4);
-    }
-
-    // RND buttons and auto-randomize dropdowns (moved up to fit)
-    int rndX = stepStartX + 8 * stepW + 8;
-    rowY = seqY + 22;
-    randomPitchButton.setBounds(rndX, rowY + 4, rndBtnW, 22);
-    autoRndPitchBox.setBounds(rndX + rndBtnW + 5, rowY + 4, autoRndW, 22);
-    rowY += seqRowH;
-    randomVelButton.setBounds(rndX, rowY + 4, rndBtnW, 22);
-    autoRndVelBox.setBounds(rndX + rndBtnW + 5, rowY + 4, autoRndW, 22);
-    rowY += seqRowH;
-    randomPanButton.setBounds(rndX, rowY + 4, rndBtnW, 22);
-    autoRndPanBox.setBounds(rndX + rndBtnW + 5, rowY + 4, autoRndW, 22);
-    rowY += seqRowH;
-    randomWaveButton.setBounds(rndX, rowY + 4, rndBtnW, 22);
-    autoRndWaveBox.setBounds(rndX + rndBtnW + 5, rowY + 4, autoRndW, 22);
-    rowY += seqRowH;
-    randomRingButton.setBounds(rndX, rowY + 4, rndBtnW, 22);
-    autoRndRingBox.setBounds(rndX + rndBtnW + 5, rowY + 4, autoRndW, 22);
-    rowY += seqRowH;
-    randomDelayPitchButton.setBounds(rndX, rowY + 4, rndBtnW, 22);
-    autoRndDelayPitchBox.setBounds(rndX + rndBtnW + 5, rowY + 4, autoRndW, 22);
-
-    // === MOD MATRIX Layout (2 rows of 2 slots) ===
-    modMatrixLabel.setBounds(margin, modY + 5, 100, 20);
-
-    // LFO controls on the left
-    lfoRateLabel.setBounds(margin, modY + 28, 60, 14);
-    lfoRateSlider.setBounds(margin, modY + 42, 70, 60);
-    lfoWaveLabel.setBounds(margin + 75, modY + 28, 60, 14);
-    lfoWaveBox.setBounds(margin + 75, modY + 45, 75, 24);
-    lfoSyncButton.setBounds(margin + 75, modY + 73, 75, 22);
-
-    const int srcDstW = 85;
-    const int amtW = 100;
-    const int slotStartX = margin + 170;
-    const int slotSpacing = srcDstW * 2 + amtW + 30;
-    const int modRow1Y = modY + 8;
-    const int modRow2Y = modY + 58;
-
-    // Row 1: Slots 1 and 2
-    for (int i = 0; i < 2; ++i)
-    {
-        int slotX = slotStartX + i * slotSpacing;
-        modSrcBoxes[i].setBounds(slotX, modRow1Y, srcDstW, 24);
-        modDstBoxes[i].setBounds(slotX + srcDstW + 5, modRow1Y, srcDstW, 24);
-        modAmtSliders[i].setBounds(slotX + srcDstW * 2 + 10, modRow1Y, amtW, 24);
-    }
-
-    // Row 2: Slots 3 and 4
-    for (int i = 2; i < 4; ++i)
-    {
-        int slotX = slotStartX + (i - 2) * slotSpacing;
-        modSrcBoxes[i].setBounds(slotX, modRow2Y, srcDstW, 24);
-        modDstBoxes[i].setBounds(slotX + srcDstW + 5, modRow2Y, srcDstW, 24);
-        modAmtSliders[i].setBounds(slotX + srcDstW * 2 + 10, modRow2Y, amtW, 24);
-    }
-
-    // === MIDI Keyboard ===
-    int midiY = modY + 115;
-    midiHoldButton.setBounds(margin, midiY, 55, 50);
-    midiKeyboard.setBounds(margin + 65, midiY, getWidth() - margin * 2 - 65, 55);
+    const float scale = (float) getWidth() / (float) designWidth;
+    panel->setTransform (juce::AffineTransform::scale (scale));
+    panel->setBounds (0, 0, designWidth, designHeight);
 }
 
 void DFAMSynthAudioProcessorEditor::timerCallback()
 {
-    // Check for auto-randomization
-    checkAutoRandomize();
-
-    int currentStep = audioProcessor.getCurrentSequencerStep();
-    bool running = audioProcessor.isSequencerRunning();
-
-    for (int i = 0; i < 8; ++i)
-    {
-        if (running && i == currentStep)
-        {
-            stepIndicators[i].setColour(juce::Label::backgroundColourId, juce::Colours::red);
-            stepIndicators[i].setColour(juce::Label::textColourId, juce::Colours::white);
-        }
-        else
-        {
-            stepIndicators[i].setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
-            stepIndicators[i].setColour(juce::Label::textColourId, juce::Colours::lightgrey);
-        }
-    }
+    panel->tick();
 }
