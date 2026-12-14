@@ -403,7 +403,7 @@ private:
 
         addAndMakeVisible (scope);
         row2 = {
-            { "VCF", { { knob ("filterCutoff", "CUTOFF"), 1.25f }, { knob ("filterRes", "RESONANCE"), 1 }, { knob ("drive", "DRIVE"), 1 },
+            { "VCF", { { knob ("filterCutoff", "CUTOFF"), 1.25f }, { knob ("filterRes", "RESONANCE"), 1 }, { knob ("drive", "DRIVE"), 1 }, { knob ("fold", "FOLD"), 1 },
                        { knob ("filterDecay", "DECAY"), 1 }, { knob ("filterEnvAmt", "EG AMT"), 1 },
                        { knob ("noiseVcfMod", "NOISE MOD"), 1 },
                        { make<SegmentedControl> (state, "filterMode", juce::StringArray { "LP", "HP" }, "MODE", true), 0.8f } } },

@@ -376,8 +376,8 @@ static void paramsExist()
         CHECK (std::abs (d - defaults[i]) < 1e-3f * std::max (1.0f, defaults[i]), "%s default %g, want %g", resoIds[i], d, defaults[i]);
     }
     auto* dst = dynamic_cast<juce::AudioParameterChoice*> (p.getAPVTS().getParameter ("modDst1"));
-    CHECK (dst != nullptr && dst->choices.size() == 20, "modDst1 has %d choices, want 20", dst ? dst->choices.size() : -1);
-    if (dst != nullptr && dst->choices.size() == 20)
+    CHECK (dst != nullptr && dst->choices.size() == 21, "modDst1 has %d choices, want 21", dst ? dst->choices.size() : -1);
+    if (dst != nullptr && dst->choices.size() == 21)
         CHECK (dst->choices[19] == "Reso Mix", "modDst1[19] is %s", dst->choices[19].toRawUTF8());
 }
 
@@ -521,7 +521,7 @@ static void laneParamsExist()
 {
     DFAMSynthAudioProcessor p;
     auto& st = p.getAPVTS();
-    CHECK (LaneTargets::table.size() == 36, "table size %d", (int) LaneTargets::table.size());
+    CHECK (LaneTargets::table.size() == 37, "table size %d", (int) LaneTargets::table.size());
     CHECK (LaneTargets::indexOf ("filterCutoff") == 13, "filterCutoff index %d", LaneTargets::indexOf ("filterCutoff"));
     CHECK (LaneTargets::indexOf ("tempo") == -1 && LaneTargets::indexOf ("") == -1, "tempo / empty must not be targets");
     for (int L = 1; L <= 5; ++L)
@@ -540,7 +540,7 @@ static void laneParamsExist()
     {
         const juce::String id = "laneTarget" + juce::String (L);
         auto* c = dynamic_cast<juce::AudioParameterChoice*> (st.getParameter (id));
-        CHECK (c != nullptr && c->choices.size() == 36, "%s missing or wrong size", id.toRawUTF8());
+        CHECK (c != nullptr && c->choices.size() == 37, "%s missing or wrong size", id.toRawUTF8());
         if (c != nullptr) CHECK (c->getIndex() == want[L - 1], "%s default %d want %d", id.toRawUTF8(), c->getIndex(), want[L - 1]);
         CHECK (st.getParameter ("laneGlide" + juce::String (L)) != nullptr, "laneGlide%d missing", L);
     }
@@ -586,7 +586,7 @@ static void oldStateLoadsSafely()
     for (int L = 1; L <= 3; ++L)
     {
         const float t = getParam (b, ("laneTarget" + juce::String (L)).toRawUTF8());
-        CHECK (t >= 0.0f && t <= 35.0f && t == std::floor (t), "laneTarget%d = %g after load", L, t);
+        CHECK (t >= 0.0f && t <= (float) (LaneTargets::table.size() - 1) && t == std::floor (t), "laneTarget%d = %g after load", L, t);
     }
 }
 
@@ -1662,6 +1662,111 @@ static void foldConstantInputFinite()
     CHECK (std::abs (last - want) < 1e-4f, "constant 0.3 -> %f, want %f", last, want);
 }
 
+// ---- FOLD + wave banks: Task 2 (FOLD in the synth) ----------------------------
+
+static void foldParamExists()
+{
+    DFAMSynthAudioProcessor p;
+    auto* prm = dynamic_cast<juce::RangedAudioParameter*> (p.getAPVTS().getParameter ("fold"));
+    CHECK (prm != nullptr, "no fold parameter");
+    if (prm != nullptr) CHECK (prm->convertFrom0to1 (prm->getDefaultValue()) == 0.0f, "fold default not 0");
+    CHECK (LaneTargets::indexOf ("fold") == 36, "fold lane target index %d, want 36", LaneTargets::indexOf ("fold"));
+    auto* dst = dynamic_cast<juce::AudioParameterChoice*> (p.getAPVTS().getParameter ("modDst1"));
+    CHECK (dst != nullptr && dst->choices[dst->choices.size() - 1] == "Fold", "last mod destination is not Fold");
+}
+
+static void foldBrightensVoice()
+{
+    std::vector<float> y[2];
+    const float amounts[] = { 0.0f, 0.8f };
+    for (int i = 0; i < 2; ++i)
+    {
+        DFAMSynthAudioProcessor p;
+        cleanVoice (p);
+        setParam (p, "filterCutoff", 8000.0f);
+        setParam (p, "drive", 0.0f);
+        setParam (p, "fold", amounts[i]);
+        y[i] = slice (renderProc (p, 1.0), 0.2, 1.0);
+    }
+    const double b0 = brightness (y[0]), b1 = brightness (y[1]), lvl = db (rms (y[1]) / rms (y[0]));
+    std::printf ("    brightness fold 0: %.5f  fold 0.8: %.5f  level %+.1f dB\n", b0, b1, lvl);
+    CHECK (b1 > 2.0 * b0, "fold 0.8 only %.2fx brighter", b1 / b0);
+    CHECK (std::abs (lvl) <= 4.0, "fold changes level by %+.1f dB", lvl);
+}
+
+static void foldLaneMoves()
+{
+    DFAMSynthAudioProcessor p;
+    cleanVoice (p);
+    setParam (p, "filterCutoff", 8000.0f);
+    setParam (p, "drive", 0.0f);
+    setLane (p, 0, "fold", { 1.0f, 0.0f });
+    const auto y = renderProc (p, 2.0);
+    const double on = brightness (slice (y, 0.1, 0.45)), off = brightness (slice (y, 0.6, 0.95));
+    CHECK (on > 2.0 * off, "fold lane: step 1 brightness %.5f vs step 2 %.5f", on, off);
+}
+
+static void oldStateDefaultsNewParams()
+{
+    DFAMSynthAudioProcessor a;
+    juce::MemoryBlock mb;
+    a.getStateInformation (mb);
+    auto xml = juce::AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+    CHECK (xml != nullptr, "no state xml");
+    if (xml == nullptr) return;
+    static const juce::StringArray fresh { "fold", "vco1Bank", "vco2Bank" };
+    for (int i = xml->getNumChildElements(); --i >= 0;)
+        if (fresh.contains (xml->getChildElement (i)->getStringAttribute ("id")))
+            xml->removeChildElement (xml->getChildElement (i), true);
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary (*xml, old);
+
+    DFAMSynthAudioProcessor b;
+    setParam (b, "fold", 0.7f);
+    setParam (b, "vco1Bank", 2.0f);
+    setParam (b, "vco2Bank", 3.0f);
+    b.setStateInformation (old.getData(), (int) old.getSize());
+    for (auto& id : fresh)
+        if (b.getAPVTS().getParameter (id) != nullptr)
+            CHECK (getParam (b, id.toRawUTF8()) == 0.0f, "%s = %g after loading an old state", id.toRawUTF8(), getParam (b, id.toRawUTF8()));
+}
+
+static void randomRollsFold()
+{
+    int beats = 0, folded = 0, ind = 0, indFolded = 0;
+    for (int seed = 1; seed <= 300; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        juce::Random rng (seed * 0x9E3779B97F4A7C15LL + 12345);
+        rng.nextInt(); rng.nextInt();
+        setParam (p, "fold", 0.9f);   // must not leak from an earlier patch
+        Randomizer::randomizeBeat (p.getAPVTS(), rng);
+        ++beats;
+        const bool f = getParam (p, "fold") > 0.0f;
+        folded += f;
+        if (prop (p, "presetName").contains ("Industrial")) { ++ind; indFolded += f; }
+    }
+    std::printf ("    beats folded %d/%d, Industrial %d/%d\n", folded, beats, indFolded, ind);
+    CHECK (folded > 0 && folded < beats / 2, "beats with fold: %d of %d", folded, beats);
+    CHECK (ind > 0 && indFolded >= (int) (0.3 * ind), "Industrial with fold: %d of %d", indFolded, ind);
+
+    int grooves = 0, gFolded = 0;
+    for (int seed = 1; seed <= 300; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        juce::Random rng (seed * 0x9E3779B97F4A7C15LL + 777);
+        rng.nextInt(); rng.nextInt();
+        setParam (p, "fold", 0.9f);
+        Randomizer::randomizeGroove (p.getAPVTS(), rng);
+        ++grooves;
+        const bool f = getParam (p, "fold") > 0.0f;
+        gFolded += f;
+        if (prop (p, "bassType") == "SUB") CHECK (! f, "SUB bass rolled fold %.2f", getParam (p, "fold"));
+    }
+    std::printf ("    grooves folded %d/%d\n", gFolded, grooves);
+    CHECK (gFolded > 0 && gFolded < grooves / 2, "grooves with fold: %d of %d", gFolded, grooves);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -1735,6 +1840,11 @@ static const Test tests[] = {
     { "foldLevelSteady", foldLevelSteady },
     { "foldLowAliasing", foldLowAliasing },
     { "foldConstantInputFinite", foldConstantInputFinite },
+    { "foldParamExists", foldParamExists },
+    { "foldBrightensVoice", foldBrightensVoice },
+    { "foldLaneMoves", foldLaneMoves },
+    { "oldStateDefaultsNewParams", oldStateDefaultsNewParams },
+    { "randomRollsFold", randomRollsFold },
 };
 
 int main (int argc, char* argv[])

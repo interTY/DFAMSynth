@@ -11,7 +11,7 @@ namespace LaneTargets
 
     constexpr int kNumFreeLanes = 5;
 
-    inline const std::array<Info, 36> table { {
+    inline const std::array<Info, 37> table { {
         { "",              "-" },
         { "vcoDecay",      "VCO DECAY" },
         { "vco1EgAmt",     "VCO1 EG" },
@@ -48,6 +48,7 @@ namespace LaneTargets
         { "resoStructure", "RESO STRUCT" },
         { "resoMix",       "RESO MIX" },
         { "lfoRate",       "LFO RATE" },
+        { "fold",          "FOLD" },
     } };
 
     // Index of a target parameter, or -1 if the parameter is not a lane target.

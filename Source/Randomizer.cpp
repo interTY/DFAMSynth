@@ -357,6 +357,10 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
         w.set ("fmAmount", std::max (w.get ("fmAmount"), style.fmLo));
     }
 
+    // FOLD: now and then West-Coast folds (often on Industrial); otherwise off,
+    // so a fold never leaks in from the previous patch
+    w.set ("fold", w.chance (industrial ? 0.5f : 0.15f) ? w.range (0.2f, 0.8f) : 0.0f);
+
     // Every following step (a hit or a rest) cuts the VCA: let the kick die away
     // (below -30 dB) before the next step at the current tempo instead of clicking off
     {
@@ -687,6 +691,9 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
         for (int s = 0; s < 16; ++s)
             w.set (LaneTargets::stepParamId (4, s), rhythm[s % 8] == 'A' ? w.range (0.12f, 0.22f) : w.range (-0.05f, 0.08f));
     }
+    // FOLD: sometimes, never on the clean SUB bass
+    w.set ("fold", bass != 0 && w.chance (0.2f) ? w.range (0.15f, 0.6f) : 0.0f);
+
     state.state.setProperty ("bassType", bassTypes[bass], nullptr);
     state.state.setProperty ("presetName", juce::String ("Groove / ") + bassTypes[bass], nullptr);
 

@@ -31,6 +31,7 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
     vcaEgModeParam = apvts.getRawParameterValue("vcaEgMode");
     vcaLevelParam = apvts.getRawParameterValue("vcaLevel");
     driveParam = apvts.getRawParameterValue("drive");
+    foldParam = apvts.getRawParameterValue("fold");
 
     filterDecayParam = apvts.getRawParameterValue("filterDecay");
     filterEnvAmtParam = apvts.getRawParameterValue("filterEnvAmt");
@@ -246,6 +247,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("drive", 1), "Drive",
         juce::NormalisableRange<float>(0.0f, 1.0f), 0.3f, floatAttr(Fmt::Percent)));
+
+    // Fold: a sine wavefolder on the mix before the filter (metallic, glassy overtones)
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("fold", 1), "Fold",
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f, floatAttr(Fmt::Percent)));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("vcaEgMode", 1), "VCA Attack Fast/Slow", false)); // false=fast, true=slow attack
@@ -503,7 +509,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
             juce::ParameterID("modDst" + num, 1), "Mod Slot " + num + " Dest",
             // index 11 modulates the VCF EG *amount* (it was mislabelled "VCF Decay")
             juce::StringArray("OFF", "Flt Cut", "Flt Res", "VCO1 Pitch", "VCO2 Pitch", "Ring Freq", "Pan", "VCO1 Lvl", "VCO2 Lvl", "VCA Decay", "Noise VCF", "VCF EG Amt", "FM Amt", "Noise Lvl",
-                             "Reso Tune", "Reso Track", "Reso Decay", "Reso Tone", "Reso Struct", "Reso Mix"), 0));
+                             "Reso Tune", "Reso Track", "Reso Decay", "Reso Tone", "Reso Struct", "Reso Mix", "Fold"), 0));
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("modAmt" + num, 1), "Mod Slot " + num + " Amount",
@@ -537,6 +543,7 @@ void DFAMSynthAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlo
     subOsc.prepare(sampleRate);
     noise.prepare(sampleRate);
     filter.prepare(sampleRate);
+    folder.prepare(sampleRate);
     reso.prepare(sampleRate);
     resoIdle = true;
     resoSilentSamples = 0;
@@ -767,6 +774,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     bool vcaEgSlow = vcaEgModeParam->load() > 0.5f;
     float vcaLevel = vcaLevelParam->load();
     float drive = driveParam->load();
+    float fold = foldParam->load();
 
     float filterDecay = filterDecayParam->load();
     float filterEnvAmt = filterEnvAmtParam->load();
@@ -947,7 +955,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         &vco2Level, &subLevel, &noiseLevel, &fmAmount, &filterCutoff, &filterRes, &filterDecay, &filterEnvAmt,
         &noiseVcfMod, &drive, &vcaDecay, &ringModFreq, &ringModMix, &delayTimeSeconds, &delayFeedback,
         &delayFilterCutoff, &delayMix, &reverbDecay, &reverbFilterCutoff, &reverbMix, &resoTune, &resoTrack,
-        &resoDecay, &resoTone, &resoStructure, &resoMix, &lfoRate };
+        &resoDecay, &resoTone, &resoStructure, &resoMix, &lfoRate, &fold };
     std::array<float, LaneTargets::table.size()> laneBase {};
     for (size_t t = 1; t < laneLocal.size(); ++t)
         laneBase[t] = *laneLocal[t];
@@ -1197,6 +1205,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         float noiseLevelMod = 0.0f;
         float resoTuneMod = 0.0f, resoTrackMod = 0.0f, resoDecayMod = 0.0f;
         float resoToneMod = 0.0f, resoStructMod = 0.0f, resoMixMod = 0.0f;
+        float foldMod = 0.0f;
 
         // Current velocity from sequencer (for velocity mod source)
         float currentVelocity = sequencer.getCurrentVelocity();
@@ -1254,6 +1263,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 case 17: resoToneMod += modValue; break;        // Reso Tone
                 case 18: resoStructMod += modValue; break;      // Reso Structure
                 case 19: resoMixMod += modValue; break;         // Reso Mix
+                case 20: foldMod += modValue; break;            // Fold
             }
         }
 
@@ -1366,6 +1376,10 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
         filter.setCutoff(modulatedCutoff);
         filter.setResonance(modulatedRes);
+        // Fold before the filter (West-Coast order): cutoff and VCF EG still tame it
+        folder.setAmount(std::clamp(fold + foldMod, 0.0f, 1.0f));
+        mixed = folder.process(mixed);
+
         // Drive: hit the ladder's tanh input harder, then saturate the output
         float filtered = filter.process(mixed * (1.0f + drive * drive * 6.0f));
         if (drive > 0.0f)

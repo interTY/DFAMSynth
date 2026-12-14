@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include "DSP/Oscillator.h"
+#include "DSP/Wavefolder.h"
 #include "DSP/Envelope.h"
 #include "DSP/NoiseGenerator.h"
 #include "DSP/LadderFilter.h"
@@ -84,6 +85,7 @@ private:
     Oscillator vco1;
     Oscillator vco2;
     Oscillator subOsc;
+    Wavefolder folder;   // FOLD: West-Coast folds before the filter
     NoiseGenerator noise;
     LadderFilter filter;
     Resonator reso;
@@ -176,6 +178,7 @@ private:
     std::atomic<float>* vcaEgModeParam = nullptr;    // 0=fast, 1=slow
     std::atomic<float>* vcaLevelParam = nullptr;
     std::atomic<float>* driveParam = nullptr;
+    std::atomic<float>* foldParam = nullptr;
     static constexpr double FM_INDEX = 12.0;  // max through-zero FM index
 
     std::atomic<float>* filterDecayParam = nullptr;
