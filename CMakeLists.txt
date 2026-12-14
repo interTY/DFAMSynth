@@ -40,6 +40,7 @@ target_sources(DFAMSynth
         Source/DSP/Resonator.cpp
         Source/DSP/DfamReverb.cpp
         Source/DSP/Wavefolder.cpp
+        Source/DSP/WaveBanks.cpp
         Source/Sequencer/Sequencer.cpp
         Source/UI/Widgets.cpp
         Source/Randomizer.cpp
@@ -87,6 +88,7 @@ if(DFAM_BUILD_RENDER_TOOL)
         Source/DSP/Resonator.cpp
         Source/DSP/DfamReverb.cpp
         Source/DSP/Wavefolder.cpp
+        Source/DSP/WaveBanks.cpp
         Source/Sequencer/Sequencer.cpp)
     target_include_directories(DFAMRender PRIVATE Source)
     target_compile_definitions(DFAMRender PRIVATE
@@ -116,6 +118,7 @@ if(DFAM_BUILD_TESTS)
         Source/DSP/Resonator.cpp
         Source/DSP/DfamReverb.cpp
         Source/DSP/Wavefolder.cpp
+        Source/DSP/WaveBanks.cpp
         Source/Sequencer/Sequencer.cpp)
     target_include_directories(DFAMTests PRIVATE Source)
     target_compile_definitions(DFAMTests PRIVATE

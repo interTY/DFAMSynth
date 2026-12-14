@@ -12,6 +12,8 @@
 #include "DSP/LaneGlide.h"
 #include "DSP/DfamReverb.h"
 #include "DSP/Wavefolder.h"
+#include "DSP/WaveBanks.h"
+#include "DSP/Oscillator.h"
 #include "UI/Widgets.h"
 #include <cmath>
 #include <algorithm>
@@ -1767,6 +1769,78 @@ static void randomRollsFold()
     CHECK (gFolded > 0 && gFolded < grooves / 2, "grooves with fold: %d of %d", gFolded, grooves);
 }
 
+// ---- FOLD + wave banks: Task 3 (bank tables) ---------------------------------
+
+static std::vector<float> bankRun (int bank, float pos, double hz, double seconds)
+{
+    const double inc = hz / kFs;
+    double ph = 0.0;
+    std::vector<float> y ((size_t) (seconds * kFs));
+    for (auto& v : y) { v = WaveBanks::read (bank, pos, ph, inc); ph += inc; if (ph >= 1.0) ph -= 1.0; }
+    return y;
+}
+
+static std::vector<float> classicRun (float pos, double hz, double seconds)
+{
+    Oscillator o;
+    o.prepare (kFs);
+    o.setFrequency ((float) hz);
+    o.setWaveformPosition (pos);
+    std::vector<float> y ((size_t) (seconds * kFs));
+    for (auto& v : y) v = o.processWithPitchMod (0.0f);
+    return y;
+}
+
+static void banksDiffer()
+{
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    WaveBanks::warmUp();
+    std::printf ("    warmUp %.0f ms (0 if already built)\n", juce::Time::getMillisecondCounterHiRes() - t0);
+    const double classic = brightness (classicRun (0.5f, 110.0, 1.0));
+    for (int b = 1; b < WaveBanks::kNumBanks; ++b)
+    {
+        const double b0 = brightness (bankRun (b, 0.0f, 110.0, 1.0)), b1 = brightness (bankRun (b, 1.0f, 110.0, 1.0)),
+                     mid = brightness (bankRun (b, 0.5f, 110.0, 1.0));
+        std::printf ("    bank %d brightness 0/.5/1: %.5f %.5f %.5f (classic .5: %.5f)\n", b, b0, mid, b1, classic);
+        CHECK (std::max (b0, b1) >= 1.2 * std::min (b0, b1), "bank %d: frames 0 and 4 too alike", b);
+        CHECK (std::max (mid, classic) >= 1.2 * std::min (mid, classic), "bank %d at 0.5 too close to CLASSIC", b);
+    }
+}
+
+static void bankNoAlias()
+{
+    for (int b = 1; b < WaveBanks::kNumBanks; ++b)
+        for (float pos : { 0.0f, 0.5f, 1.0f })
+        {
+            const double a = aliasDb (bankRun (b, pos, 3100.0, 1.0), 3100.0);
+            CHECK (a <= -50.0, "bank %d pos %.1f at 3.1 kHz: alias %.1f dB", b, pos, a);
+        }
+}
+
+static void bankFramesBounded()
+{
+    float worst = 0.0f;
+    for (int b = 1; b < WaveBanks::kNumBanks; ++b)
+        for (int i = 0; i <= 20; ++i)
+            for (int k = 0; k < 256; ++k)
+            {
+                const float v = WaveBanks::read (b, (float) i * 0.05f, k / 256.0, 110.0 / kFs);
+                worst = std::max (worst, std::isfinite (v) ? std::abs (v) : 99.0f);
+            }
+    CHECK (worst <= 1.05f, "bank frames reach %.3f", worst);
+}
+
+static void positionNames()
+{
+    using namespace WaveBanks;
+    const std::pair<juce::String, juce::String> cases[] = {
+        { positionName (Vocal, 0.0f), "A" }, { positionName (Vocal, 1.0f), "U" }, { positionName (Vocal, 0.125f), "A>E" },
+        { positionName (Organ, 0.5f), "REED" }, { positionName (Classic, 0.0f), "Sine" }, { positionName (Classic, 0.5f), "Tri>Square" },
+        { positionName (Digital, 0.25f), "D2" }, { positionName (Noise, 1.0f), "NOISE" } };
+    for (auto& [got, want] : cases)
+        CHECK (got == want, "positionName: got %s want %s", got.toRawUTF8(), want.toRawUTF8());
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -1845,6 +1919,10 @@ static const Test tests[] = {
     { "foldLaneMoves", foldLaneMoves },
     { "oldStateDefaultsNewParams", oldStateDefaultsNewParams },
     { "randomRollsFold", randomRollsFold },
+    { "banksDiffer", banksDiffer },
+    { "bankNoAlias", bankNoAlias },
+    { "bankFramesBounded", bankFramesBounded },
+    { "positionNames", positionNames },
 };
 
 int main (int argc, char* argv[])

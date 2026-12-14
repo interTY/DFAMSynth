@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "DSP/WaveBanks.h"
 #include <cstring>
 #include "PluginEditor.h"
 
@@ -153,17 +154,7 @@ namespace
                 const int pc = juce::roundToInt(std::abs(v) * 100.0f);
                 return pc == 0 ? juce::String("C") : (v < 0 ? "L" : "R") + juce::String(pc);
             }
-            case Fmt::Wave:
-            {
-                // Morph: sine (0) -> triangle (0.33) -> square (0.66) -> chaos (1)
-                static const char* shapes[] = { "Sine", "Tri", "Square", "Chaos" };
-                const float pos = v / 0.33f;
-                const int lo = juce::jlimit(0, 3, static_cast<int>(std::floor(pos)));
-                const float frac = pos - static_cast<float>(lo);
-                if (lo >= 3 || frac < 0.08f) return shapes[lo];
-                if (frac > 0.92f) return shapes[lo + 1];
-                return juce::String(shapes[lo]) + ">" + shapes[lo + 1];
-            }
+            case Fmt::Wave:    return WaveBanks::positionName(WaveBanks::Classic, v);   // the editor shows other banks' names
         }
         return juce::String(v);
     }
