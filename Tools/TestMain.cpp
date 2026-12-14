@@ -1233,6 +1233,58 @@ static void rightClickDragKeepsSteps()
            "right-click drag painted steps: step5 %.2f step6 %.2f (was %.2f)", getParam (p, "seqVel5"), getParam (p, "seqVel6"), before);
 }
 
+// ---- Ping-pong delay -----------------------------------------------------------
+
+// Energy of L and R in a 60 ms window starting at t, for one hit through a 1/4 echo (0.5 s at 120 BPM)
+static void pingPongEcho (bool pingPong, double t, double& eL, double& eR)
+{
+    DFAMSynthAudioProcessor p;
+    deterministicPatch (p);
+    setParam (p, "seqRun", 0.0f);
+    setParam (p, "tempo", 120.0f);
+    setParam (p, "vcaDecay", 10.0f);
+    for (auto* id : { "resoMix", "reverbMix", "ringModMix" }) setParam (p, id, 0.0f);
+    setParam (p, "delayMix", 1.0f);
+    setParam (p, "delayFeedback", 0.6f);
+    setParam (p, "delayFilter", 16000.0f);
+    setParam (p, "delaySync", 1.0f);
+    setParam (p, "delayDiv", 8.0f);
+    setParam (p, "delayPingPong", pingPong ? 1.0f : 0.0f);
+    const int block = 512;
+    p.setPlayConfigDetails (0, 2, kFs, block);
+    p.prepareToPlay (kFs, block);
+    p.triggerManual();
+    juce::AudioBuffer<float> buf (2, block);
+    juce::MidiBuffer midi;
+    std::vector<float> L, R;
+    for (int pos = 0; pos < (int) (2.0 * kFs); pos += block)
+    {
+        buf.clear();
+        p.processBlock (buf, midi);
+        for (int i = 0; i < block; ++i) { L.push_back (buf.getSample (0, i)); R.push_back (buf.getSample (1, i)); }
+    }
+    eL = windowRms (L, t, t + 0.06);
+    eR = windowRms (R, t, t + 0.06);
+}
+
+static void pingPongAlternates()
+{
+    double l1, r1, l2, r2, l3, r3;
+    pingPongEcho (true, 0.49, l1, r1);
+    pingPongEcho (true, 0.99, l2, r2);
+    pingPongEcho (true, 1.49, l3, r3);
+    CHECK (l1 > 1e-3 && db (r1 / l1) < -20.0, "echo 1 should be left: L %.4g R %.4g", l1, r1);
+    CHECK (r2 > 1e-3 && db (l2 / r2) < -20.0, "echo 2 should be right: L %.4g R %.4g", l2, r2);
+    CHECK (l3 > 1e-3 && db (r3 / l3) < -20.0, "echo 3 should be left again: L %.4g R %.4g", l3, r3);
+}
+
+static void pingPongOffIsCentred()
+{
+    double l1, r1;
+    pingPongEcho (false, 0.49, l1, r1);
+    CHECK (l1 > 1e-3 && std::abs (db (r1 / l1)) < 1.0, "PING PONG off: echo should be centred, L %.4g R %.4g", l1, r1);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -1289,6 +1341,8 @@ static const Test tests[] = {
     { "reverbModeParam", reverbModeParam },
     { "randomReverbModes", randomReverbModes },
     { "rightClickDragKeepsSteps", rightClickDragKeepsSteps },
+    { "pingPongAlternates", pingPongAlternates },
+    { "pingPongOffIsCentred", pingPongOffIsCentred },
 };
 
 int main (int argc, char* argv[])

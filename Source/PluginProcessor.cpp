@@ -72,6 +72,7 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
     delayFilterParam = apvts.getRawParameterValue("delayFilter");
     delayMixParam = apvts.getRawParameterValue("delayMix");
     delaySyncParam = apvts.getRawParameterValue("delaySync");
+    delayPingPongParam = apvts.getRawParameterValue("delayPingPong");
     delayDivParam = apvts.getRawParameterValue("delayDiv");
 
     // Reverb
@@ -303,6 +304,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
     // Delay sync: TIME becomes a note value that follows the song tempo
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("delaySync", 1), "Delay Sync", false));
+    // Ping-pong: echoes alternate left / right (first echo left)
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("delayPingPong", 1), "Delay Ping Pong", false));
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID("delayDiv", 1), "Delay Time (Sync)",
         juce::StringArray("1/32", "1/16T", "1/16", "1/16D", "1/8T", "1/8", "1/8D", "1/4T", "1/4", "1/4D", "1/2"), 5));
@@ -546,6 +550,8 @@ void DFAMSynthAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlo
     // assign() (not resize) so a re-prepare also clears old audio out of the buffer
     delayBufferSize = static_cast<int>(sampleRate * 2.1) + 4;
     delayBuffer.assign(static_cast<size_t>(delayBufferSize), 0.0f);
+    delayBufferR.assign(static_cast<size_t>(delayBufferSize), 0.0f);
+    delayFilterStateR = 0.0f;
     delayWritePos = 0;
     delayFilterState = 0.0f;
 
@@ -828,6 +834,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     float delayFilterCutoff = delayFilterParam->load();
     float delayMix = delayMixParam->load();
     const bool delaySync = delaySyncParam->load() > 0.5f;
+    const bool delayPingPong = delayPingPongParam->load() > 0.5f;
     // note value in seconds at the song tempo (host tempo with HOST SYNC; not the RATE multiplier),
     // capped at the 2 s the delay line holds
     const float delaySyncSeconds = static_cast<float>(std::min(2.0,
@@ -1435,9 +1442,26 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         delayFilterState = delayFilterState * delayFilterCoeff + delayedSample * (1.0f - delayFilterCoeff);
         float filteredFeedback = delayFilterState;
 
-        delayBuffer[delayWritePos] = output + filteredFeedback * delayFeedback;
+        float pingPongWetL = 0.0f, pingPongWetR = 0.0f;
+        if (delayPingPong)
+        {
+            // Second line: the left echo feeds the right line, the right echo feeds back left
+            float delayedR = delayBufferR[static_cast<size_t>(readPos)] * (1.0f - delayFrac)
+                           + delayBufferR[static_cast<size_t>(readPosPrev)] * delayFrac;
+            delayFilterStateR = delayFilterStateR * delayFilterCoeff + delayedR * (1.0f - delayFilterCoeff);
+            delayBuffer[delayWritePos] = output + delayFilterStateR * delayFeedback;
+            delayBufferR[delayWritePos] = filteredFeedback * delayFeedback;
+            pingPongWetL = delayedSample * delayMix;
+            pingPongWetR = delayedR * delayMix;
+        }
+        else
+        {
+            delayBuffer[delayWritePos] = output + filteredFeedback * delayFeedback;
+            delayBufferR[delayWritePos] = 0.0f;
+            delayFilterStateR = 0.0f;
+            output = output + delayedSample * delayMix;
+        }
         delayWritePos = (delayWritePos + 1) % delayBufferSize;
-        output = output + delayedSample * delayMix;
 
         // 2. Apply ring modulator with sequencer modulation
         if (ringModMix > 0.0f)
@@ -1453,8 +1477,10 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             if (ringModPhase >= 1.0)
                 ringModPhase -= 1.0;
 
-            float ringModOutput = output * ringModSignal;
-            output = output * (1.0f - ringModMix) + ringModOutput * ringModMix;
+            const float ringGain = (1.0f - ringModMix) + ringModSignal * ringModMix;
+            output *= ringGain;
+            pingPongWetL *= ringGain;   // the ring modulator also colours the stereo echoes
+            pingPongWetR *= ringGain;
         }
 
         // Apply per-step panning with mod matrix modulation
@@ -1474,9 +1500,13 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         }
 
         // Output (store for reverb processing)
-        leftChannel[sample] = output * leftGain;
         if (rightChannel != nullptr)
-            rightChannel[sample] = output * rightGain;
+        {
+            leftChannel[sample] = output * leftGain + pingPongWetL;
+            rightChannel[sample] = output * rightGain + pingPongWetR;
+        }
+        else   // mono output: both sides of the ping-pong
+            leftChannel[sample] = output * leftGain + pingPongWetL + pingPongWetR;
     }
 
     for (size_t t = 1; t < laneTargeted.size(); ++t)

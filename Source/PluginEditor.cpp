@@ -284,6 +284,8 @@ private:
     std::vector<Knob*> allKnobs;
     Knob* delayTimeKnob = nullptr;
     Knob* delayDivKnob = nullptr;
+    ToggleChip* delaySyncChip = nullptr;
+    ToggleChip* delayPingPongChip = nullptr;
     Knob* knob (const juce::String& id, const juce::String& legend)
     {
         auto* k = make<Knob> (state, id, legend);
@@ -414,10 +416,11 @@ private:
         auto* lfoWave = make<LegendCombo> (state, "lfoWave", "WAVE");
         // With SYNC on, TIME shows note values: a second knob in the same place
         delayDivKnob = make<Knob> (state, "delayDiv", "TIME");
+        delayPingPongChip = make<ToggleChip> (state, "delayPingPong", "PING PONG", Theme::cool);
         row3 = {
             { "DELAY", { { delayTimeKnob = knob ("delayTime", "TIME"), 1 }, { knob ("delayFeedback", "FEEDBACK"), 1 },
                          { knob ("delayFilter", "TONE"), 1 }, { knob ("delayMix", "MIX"), 1 },
-                         { make<ToggleChip> (state, "delaySync", "SYNC", Theme::cool), 1 } } },
+                         { delaySyncChip = make<ToggleChip> (state, "delaySync", "SYNC", Theme::cool), 1.45f } } },
             { "RING MOD", { { knob ("ringModFreq", "FREQ"), 1 }, { knob ("ringModMix", "MIX"), 1 } } },
             { "REVERB", { { make<SegmentedControl> (state, "reverbMode", juce::StringArray { "PLATE", "GATE" }, "MODE", true), 0.9f },
                           { knob ("reverbDecay", "SIZE"), 1 }, { knob ("reverbFilter", "TONE"), 1 }, { knob ("reverbMix", "MIX"), 1 } } },
@@ -605,6 +608,13 @@ private:
         layoutRow (row2, { margin, 190, w, 122 });
         layoutRow (row3, { margin, 320, w, 114 });
         delayDivKnob->setBounds (delayTimeKnob->getBounds());
+        {
+            // PING PONG stacked above SYNC
+            auto b = delaySyncChip->getBounds();
+            const int gap = 6;
+            delaySyncChip->setBounds (b.translated (0, (b.getHeight() + gap) / 2));
+            delayPingPongChip->setBounds (b.translated (0, -(b.getHeight() + gap) / 2));
+        }
         updateDelayTimeKnob();
         layoutRow (row4, { margin, 442, 880, 114 });
     }

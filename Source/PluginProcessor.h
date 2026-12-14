@@ -99,7 +99,9 @@ private:
     int delayWritePos = 0;
     int delayBufferSize = 0;
     double currentSampleRate = 44100.0;
-    float delayFilterState = 0.0f;  // Simple one-pole lowpass state
+    float delayFilterState = 0.0f;
+    std::vector<float> delayBufferR;     // ping-pong: second line, right side
+    float delayFilterStateR = 0.0f;  // Simple one-pole lowpass state
 
     // Reverb
     DfamReverb reverb;   // plate or 80s gate
@@ -187,6 +189,7 @@ private:
     std::atomic<float>* seqRunParam = nullptr;
     std::atomic<float>* pitchGlideParam = nullptr;
     std::atomic<float>* delaySyncParam = nullptr;
+    std::atomic<float>* delayPingPongParam = nullptr;
     std::atomic<float>* delayDivParam = nullptr;
     std::array<juce::RangedAudioParameter*, LaneTargets::table.size()> laneTargetRanged = {};
     LaneGlide pitchGlider, panGlider;
