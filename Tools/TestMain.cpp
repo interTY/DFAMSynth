@@ -2277,6 +2277,60 @@ static void knobWheelSteps()
     CHECK (std::abs (normOf (p, "vco1Level") - (lv + 0.01f)) < 1e-4f, "wheel up on LEVEL: %.4f, want %.4f", normOf (p, "vco1Level"), lv + 0.01f);
 }
 
+// ---- 4 on the floor kits --------------------------------------------------------
+
+// Checksum of every parameter and the state properties after RANDOM BEAT, seeds 1..25
+static juce::String randomBeatChecksum()
+{
+    juce::String all;
+    for (int seed = 1; seed <= 25; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        juce::Random rng (seed * 0x9E3779B97F4A7C15LL + 12345);
+        rng.nextInt(); rng.nextInt();
+        Randomizer::randomizeBeat (p.getAPVTS(), rng);
+        for (auto* prm : p.getParameters())
+            if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (prm))
+                all << r->getParameterID() << '=' << juce::String (r->getValue(), 5) << ';';
+        all << p.getAPVTS().state.getProperty ("presetName").toString() << prop (p, "beatPattern");
+    }
+    return juce::String::toHexString (all.hashCode64());
+}
+
+static void randomBeatUnchangedByRefactor()
+{
+    const auto sum = randomBeatChecksum();
+    std::printf ("    checksum %s\n", sum.toRawUTF8());
+    // 1bd7122db0e31f3e before the split; changed only by naming no snare when a beat has none
+    CHECK (sum == "6b67e86c9240784", "RANDOM BEAT results changed: %s", sum.toRawUTF8());
+}
+
+static void basicBeatKits()
+{
+    juce::StringArray kicks, snares;
+    for (int seed = 1; seed <= 30; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        juce::Random rng (seed * 0x9E3779B97F4A7C15LL + 4444);
+        Randomizer::randomizeBasicBeat (p.getAPVTS(), rng);
+        CHECK (prop (p, "beatPattern") == "KHSHKHSH", "seed %d pattern %s", seed, prop (p, "beatPattern").toRawUTF8());
+        CHECK ((int) getParam (p, "tempoMult") == 2, "seed %d: not on 8ths", seed);
+        CHECK (prop (p, "presetName").startsWith ("Basic"), "seed %d name %s", seed, prop (p, "presetName").toRawUTF8());
+        const float kickPitch = getParam (p, "seqPitch1");
+        for (int s : { 1, 5 })
+        {
+            const auto i = juce::String (s);
+            CHECK (getParam (p, ("seqPitch" + i).toRawUTF8()) == kickPitch && getParam (p, ("seqVel" + i).toRawUTF8()) >= 0.9f,
+                   "seed %d: step %d is not the kick", seed, s);
+        }
+        CHECK (getParam (p, "seqPitch3") == getParam (p, "seqPitch7") && getParam (p, "seqPitch3") > kickPitch,
+               "seed %d: steps 3 and 7 are not the same snare", seed);
+        kicks.addIfNotAlreadyThere (prop (p, "beatKick"));
+        snares.addIfNotAlreadyThere (prop (p, "beatSnare"));
+    }
+    CHECK (kicks.size() >= 4 && snares.size() >= 4, "only %d kick / %d snare types over 30 kits", kicks.size(), snares.size());
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -2380,6 +2434,8 @@ static const Test tests[] = {
     { "knobTypedValue", knobTypedValue },
     { "knobClickValueOpensEditor", knobClickValueOpensEditor },
     { "knobWheelSteps", knobWheelSteps },
+    { "randomBeatUnchangedByRefactor", randomBeatUnchangedByRefactor },
+    { "basicBeatKits", basicBeatKits },
 };
 
 int main (int argc, char* argv[])

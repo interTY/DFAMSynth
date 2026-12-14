@@ -12,6 +12,11 @@ namespace Randomizer
     // brighter filter), short envelopes, punchy pitch sweeps.
     void randomizeBeat (juce::AudioProcessorValueTreeState& state, juce::Random& rng);
 
+    // The plainest beat: kick on 1 and 3, snare on 2 and 4, hats between (8ths,
+    // KHSHKHSH). Every call keeps that rhythm and rolls a new kit: kick and
+    // snare type, drum tunings, voice, FX, wave banks, fold.
+    void randomizeBasicBeat (juce::AudioProcessorValueTreeState& state, juce::Random& rng);
+
     // A rhythmic bassline: scale-quantized root/fifth/octave movement with
     // accents, ghost notes and rests, resonant filter envelope, drive, glide.
     void randomizeGroove (juce::AudioProcessorValueTreeState& state, juce::Random& rng);

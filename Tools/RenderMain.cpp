@@ -2,8 +2,9 @@
 // and writes a WAV. Used to measure / audition sound changes.
 //
 //   DFAMRender --out file.wav [--state "DFAM Synth.settings" | preset.xml]
-//              [--seconds 4] [--rate 48000] [--set id=value ...] [--beat N | --groove N]
+//              [--seconds 4] [--rate 48000] [--set id=value ...] [--beat N | --groove N | --basic N]
 //              [--ui editor.png]   also renders the editor at design size to a PNG
+//              [--save-preset file.xml]   writes the resulting state as a preset (no WAV needed)
 //
 // --set takes real (denormalised) values, e.g. --set fmAmount=1 --set seqRun=1
 // --beat / --groove apply the randomizer with the given seed.
@@ -47,7 +48,7 @@ int main (int argc, char* argv[])
 
     double sampleRate = 48000.0;
     double seconds = 4.0;
-    juce::File outFile, uiFile;
+    juce::File outFile, uiFile, presetFile;
     DFAMSynthAudioProcessor proc;
 
     for (int i = 0; i < args.size(); ++i)
@@ -64,12 +65,14 @@ int main (int argc, char* argv[])
             auto f = juce::File::getCurrentWorkingDirectory().getChildFile (next());
             if (! loadState (proc, f)) { std::cerr << "could not load state " << f.getFullPathName() << "\n"; return 1; }
         }
-        else if (a == "--beat" || a == "--groove")
+        else if (a == "--save-preset") presetFile = juce::File::getCurrentWorkingDirectory().getChildFile (next());
+        else if (a == "--beat" || a == "--groove" || a == "--basic")
         {
             juce::Random rng (next().getLargeIntValue() * 0x9E3779B97F4A7C15LL + 12345);  // spread nearby seeds
             rng.nextInt(); rng.nextInt();
-            if (a == "--beat") Randomizer::randomizeBeat (proc.getAPVTS(), rng);
-            else               Randomizer::randomizeGroove (proc.getAPVTS(), rng);
+            if (a == "--beat")        Randomizer::randomizeBeat (proc.getAPVTS(), rng);
+            else if (a == "--basic")  Randomizer::randomizeBasicBeat (proc.getAPVTS(), rng);
+            else                      Randomizer::randomizeGroove (proc.getAPVTS(), rng);
             std::cout << proc.getAPVTS().state.getProperty ("presetName").toString() << "  ";
         }
         else if (a == "--set")
@@ -80,6 +83,15 @@ int main (int argc, char* argv[])
             if (p == nullptr) { std::cerr << "unknown parameter " << id << "\n"; return 1; }
             p->setValueNotifyingHost (p->convertTo0to1 (kv.fromFirstOccurrenceOf ("=", false, false).getFloatValue()));
         }
+    }
+
+    if (presetFile != juce::File())
+    {
+        // same format as the plugin's SAVE button
+        auto xml = proc.getAPVTS().copyState().createXml();
+        if (xml == nullptr || ! xml->writeTo (presetFile)) { std::cerr << "could not write " << presetFile.getFullPathName() << "\n"; return 1; }
+        std::cout << "saved " << presetFile.getFullPathName() << "\n";
+        if (outFile == juce::File() && uiFile == juce::File()) return 0;
     }
 
     if (uiFile != juce::File())

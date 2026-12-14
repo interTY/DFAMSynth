@@ -99,6 +99,10 @@ namespace
           0.50f, 0.60f, 0.75f, 1.00f, 0.40f, 0.80f, 0.50f, 0.60f, 0.30f },
     };
 
+    // Not in the RANDOM BEAT pool: only randomizeBasicBeat uses it
+    const BeatStyle basicBeat { "Basic", 2, false, { "K9", "H9", "S9", "H9", "K9", "H9", "S9", "H9" },
+                                     0.50f, 0.54f, 0.30f, 0.65f, 0.00f, 0.20f, 0.10f, 0.05f, 0.10f };
+
     char pickWeighted (const char* spec, juce::Random& rng)
     {
         juce::StringArray opts;
@@ -195,11 +199,28 @@ namespace
     }
 }
 
+namespace
+{
+    void beatInStyle (APVTS& state, juce::Random& rng, const BeatStyle& style, const juce::String& namePrefix);
+}
+
 void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
 {
-    Writer w { state, rng };
     const auto& style = beatStyles[rng.nextInt (juce::numElementsInArray (beatStyles))];
-    w.common (juce::String ("Beat: ") + style.name);
+    beatInStyle (state, rng, style, juce::String ("Beat: ") + style.name);
+}
+
+void Randomizer::randomizeBasicBeat (APVTS& state, juce::Random& rng)
+{
+    beatInStyle (state, rng, basicBeat, basicBeat.name);
+}
+
+namespace
+{
+void beatInStyle (APVTS& state, juce::Random& rng, const BeatStyle& style, const juce::String& namePrefix)
+{
+    Writer w { state, rng };
+    w.common (namePrefix);
 
     // ---- Pattern: weighted per-step choices, at least 4 hits, step 1 is a kick
     char pattern[8];
@@ -488,7 +509,8 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
     state.state.setProperty ("beatKick", kickTypes[kick], nullptr);
     state.state.setProperty ("beatSnare", snareTypes[snare], nullptr);
     state.state.setProperty ("beatPattern", juce::String (pattern, 8), nullptr);
-    state.state.setProperty ("presetName", juce::String ("Beat: ") + style.name + " / " + kickTypes[kick] + " + " + snareTypes[snare], nullptr);
+    const bool hasSnare = juce::String (pattern, 8).containsAnyOf ("SG");   // name only the drums that play
+    state.state.setProperty ("presetName", namePrefix + " / " + kickTypes[kick] + (hasSnare ? juce::String (" + ") + snareTypes[snare] : juce::String()), nullptr);
     for (auto* id : { "lenPitch", "lenVel", "lenPan" })
         w.set (id, 8.0f);
     const int numEvolving = 1 + rng.nextInt (2);
@@ -500,6 +522,7 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
         evolving.remove (k);
     }
 }
+}   // namespace
 
 //==============================================================================
 void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
