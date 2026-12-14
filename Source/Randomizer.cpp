@@ -25,6 +25,11 @@ namespace
             }
         }
         void step (const char* prefix, int step, float value) { set (prefix + juce::String (step + 1), value); }
+        float get (const juce::String& id) const
+        {
+            auto* v = state.getRawParameterValue (id);
+            return v != nullptr ? v->load() : 0.0f;
+        }
 
         float range (float lo, float hi) { return lo + rng.nextFloat() * (hi - lo); }
         bool chance (float p) { return rng.nextFloat() < p; }
@@ -286,6 +291,8 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
     // ---- Kick type: reshapes the whole voice (every drum is this one voice)
     static const char* kickTypes[] = { "BOOM", "PUNCH", "CLICK", "GRIT", "THUD" };
     const int kick = industrial ? w.pick ({ 0, 1, 2, 3, 3, 4 }) : rng.nextInt (5);
+    // grid now (BOOM wants room: 8ths where the style allows either grid)
+    const int grid = style.gridChoice ? ((kick == 0 || w.chance (0.5f)) ? mult1x : mult2x) : style.grid;
     switch (kick)
     {
         case 0:  // BOOM: 808-style, sine, long, gentle sweep
@@ -314,7 +321,7 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
             break;
         case 2:  // CLICK: very short, sharp, open
             w.set ("vco1Wave", w.range (0.3f, 0.6f));
-            w.set ("vcaDecay", w.range (60.0f, 130.0f));
+            w.set ("vcaDecay", w.range (40.0f, 90.0f));
             w.set ("vcoDecay", w.range (6.0f, 18.0f));
             w.set ("vco1EgAmt", w.range (0.85f, 1.0f));
             w.set ("filterCutoff", w.range (1800.0f, 4000.0f));
@@ -344,14 +351,35 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
             break;
     }
 
+    if (industrial)   // the style's grind survives every kick type
+    {
+        w.set ("drive", std::max (w.get ("drive"), style.driveLo));
+        w.set ("fmAmount", std::max (w.get ("fmAmount"), style.fmLo));
+    }
+
+    // Every following step (a hit or a rest) cuts the VCA: let the kick die away
+    // (below -30 dB) before the next step at the current tempo instead of clicking off
+    {
+        const double stepMs = 60000.0 / std::max (30.0f, w.get ("tempo")) / (grid == mult2x ? 4.0 : 2.0);
+        // BOOM fills its step; the others stay clearly shorter
+        // BOOM fills its step, PUNCH/GRIT/THUD stay clearly shorter, CLICK is a blip
+        const double share = kick == 0 ? 1.3 : (kick == 2 ? 0.45 : 0.9);
+        if (kick == 0) w.set ("vcaDecay", (float) (share * stepMs));
+        else           w.set ("vcaDecay", std::min (w.get ("vcaDecay"), (float) (share * stepMs)));
+    }
+
     // ---- Step pitch shapes the drum: high = noisy, short, bright, less body
     w.modSlot (1, srcSeqPitch, dstNoiseLvl, w.range (0.7f, 0.95f));
     w.modSlot (2, srcSeqPitch, dstVcaDecay, w.range (-0.5f, -0.3f));
-    w.modSlot (3, srcSeqPitch, dstCutoff, w.range (0.5f, 0.72f));
+    {
+        // seq pitch 24 st = +1 -> 5 octaves per unit: hats open to 6-10 kHz from any base
+        const float base = std::max (20.0f, w.get ("filterCutoff"));
+        const float amt = std::log2 (w.range (6000.0f, 10000.0f) / base) / 5.0f / (hatPitch / 24.0f);
+        w.modSlot (3, srcSeqPitch, dstCutoff, juce::jlimit (0.35f, 1.0f, amt));
+    }
     w.modSlot (4, srcSeqPitch, dstVco1Lvl, w.range (-1.0f, -0.75f));
 
     // ---- Sequencer feel
-    const int grid = style.gridChoice ? (w.chance (0.5f) ? mult1x : mult2x) : style.grid;
     w.set ("tempoMult", (float) grid);
     w.set ("swing", w.range (style.swingLo, style.swingHi));
     w.set ("pitchGlide", 0.0f);

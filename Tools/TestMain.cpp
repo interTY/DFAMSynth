@@ -1390,21 +1390,28 @@ static void snareTypesSoundDifferent()
 
 static void kickTypesSoundDifferent()
 {
-    std::map<juce::String, std::vector<double>> tail;
+    // at the tempo the beat was rolled for (120 BPM): BOOM fills its step and is darker
+    std::map<juce::String, std::vector<double>> tail, bright;
     for (int seed = 1; seed <= 150; ++seed)
     {
         DFAMSynthAudioProcessor p;
         rollForListening (p, true, seed);
-        slowClock (p);
-        const auto y = renderProc (p, 0.5);
-        tail[prop (p, "beatKick")].push_back (rms (slice (y, 0.15, 0.3)) / std::max (1e-9, rms (slice (y, 0.0, 0.04))));
+        setParam (p, "resoMix", 0.0f);
+        const double step = 60.0 / 120.0 / (getParam (p, "tempoMult") >= 3.0f ? 4.0 : 2.0);
+        const auto y = renderProc (p, step);
+        const auto kick = prop (p, "beatKick");
+        tail[kick].push_back (rms (slice (y, 0.5 * step, 0.8 * step)) / std::max (1e-9, rms (slice (y, 0.0, 0.03))));
+        bright[kick].push_back (brightness (slice (y, 0.0, 0.08)));
     }
-    const double boom = median (tail["BOOM"]), click = median (tail["CLICK"]);
-    CHECK (tail["BOOM"].size() >= 8 && tail["CLICK"].size() >= 8, "too few kicks: boom %d click %d", (int) tail["BOOM"].size(), (int) tail["CLICK"].size());
     std::printf ("    kick tail:");
     for (auto& [k, v] : tail) std::printf (" %s %.3g", k.toRawUTF8(), median (v));
+    std::printf ("\n    kick brightness:");
+    for (auto& [k, v] : bright) std::printf (" %s %.3g", k.toRawUTF8(), median (v));
     std::printf ("\n");
-    CHECK (boom > 3.0 * click, "BOOM tail %.3g vs CLICK %.3g, want > 3x", boom, click);
+    CHECK (tail["BOOM"].size() >= 8 && tail["PUNCH"].size() >= 8, "too few kicks: boom %d punch %d", (int) tail["BOOM"].size(), (int) tail["PUNCH"].size());
+    CHECK (median (tail["BOOM"]) > 2.0 * median (tail["PUNCH"]), "BOOM tail %.3g vs PUNCH %.3g, want > 2x", median (tail["BOOM"]), median (tail["PUNCH"]));
+    CHECK (median (tail["PUNCH"]) > 2.0 * median (tail["CLICK"]) + 1e-6, "PUNCH tail %.3g vs CLICK %.3g, want > 2x", median (tail["PUNCH"]), median (tail["CLICK"]));
+    CHECK (median (bright["BOOM"]) * 2.0 < median (bright["PUNCH"]), "BOOM brightness %.3g vs PUNCH %.3g, want < half", median (bright["BOOM"]), median (bright["PUNCH"]));
 }
 
 static void bassTypesSoundDifferent()
@@ -1440,6 +1447,114 @@ static void recipesBounded()
             CHECK (allFiniteAndBelow (y, 1.5f, peak), "%s seed %d (%s%s): peak %g", beat ? "beat" : "groove", seed,
                    prop (p, beat ? "beatKick" : "bassType").toRawUTF8(), beat ? ("/" + prop (p, "beatSnare")).toRawUTF8() : "", peak);
         }
+}
+
+// Every kick type keeps the snare and the hats bright enough to read as snare and hats
+static void snareAndHatsBrightForEveryKick()
+{
+    std::map<juce::String, std::vector<double>> snareRatio, hat;
+    for (int seed = 1; seed <= 200; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        rollForListening (p, true, seed);
+        slowClock (p);
+        const auto pat = prop (p, "beatPattern");
+        const auto y = renderProc (p, 4.0);
+        const double kickB = brightness (slice (y, 0.0, 0.15));
+        const auto kick = prop (p, "beatKick");
+        for (int i = 1; i < 8; ++i)
+        {
+            const double b = brightness (slice (y, 0.5 * i, 0.5 * i + 0.1));
+            if (pat[i] == 'S') snareRatio[kick].push_back (b / std::max (1e-12, kickB));
+            if (pat[i] == 'H') hat[kick].push_back (b);
+        }
+    }
+    std::printf ("    snare/kick brightness:");
+    for (auto& [k, v] : snareRatio) std::printf (" %s %.3g", k.toRawUTF8(), median (v));
+    std::printf ("\n    hat brightness:");
+    for (auto& [k, v] : hat) std::printf (" %s %.3g", k.toRawUTF8(), median (v));
+    std::printf ("\n");
+    for (auto* k : { "BOOM", "PUNCH", "CLICK", "GRIT", "THUD" })
+    {
+        CHECK (snareRatio[k].size() >= 5 && median (snareRatio[k]) > 4.0, "%s: snare only %.3gx brighter than the kick", k, median (snareRatio[k]));
+        CHECK (hat[k].size() >= 5 && median (hat[k]) > 0.15, "%s: hats too dull (%.3g)", k, median (hat[k]));
+    }
+}
+
+// The kick has died away before the next step's trigger (a rest or hit cuts the VCA)
+static void kickNotCutOff()
+{
+    std::map<juce::String, std::vector<double>> endLevel;
+    for (int seed = 1; seed <= 150; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        rollForListening (p, true, seed);
+        setParam (p, "tempo", 120.0f);
+        setParam (p, "resoMix", 0.0f);
+        const double step = 60.0 / 120.0 / (getParam (p, "tempoMult") >= 3.0f ? 4.0 : 2.0);
+        const auto y = renderProc (p, step + 0.01);
+        const double peak = rms (slice (y, 0.0, 0.03));
+        endLevel[prop (p, "beatKick")].push_back (db (rms (slice (y, step - 0.004, step - 0.001)) / std::max (1e-9, peak)));
+    }
+    std::printf ("    kick level at step end (dB):");
+    for (auto& [k, v] : endLevel) std::printf (" %s %.1f", k.toRawUTF8(), median (v));
+    std::printf ("\n");
+    for (auto& [k, v] : endLevel)
+    {
+        std::sort (v.begin(), v.end());
+        const double p90 = v[(size_t) (0.9 * (double) (v.size() - 1))];
+        CHECK (p90 < -30.0, "%s: kick still at %.1f dB when the next step cuts it (90th pct)", k.toRawUTF8(), p90);
+    }
+}
+
+static void industrialKeepsDrive()
+{
+    int n = 0;
+    for (int seed = 1; seed <= 400; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        juce::Random rng (seed * 0x9E3779B97F4A7C15LL + 12345);   // spread seeds (small seeds never pick the last style)
+        rng.nextInt(); rng.nextInt();
+        Randomizer::randomizeBeat (p.getAPVTS(), rng);
+        if (! prop (p, "presetName").contains ("Industrial")) continue;
+        ++n;
+        CHECK (getParam (p, "drive") >= 0.749f && getParam (p, "fmAmount") >= 0.399f, "Industrial %s: drive %.2f fm %.2f",
+               prop (p, "beatKick").toRawUTF8(), getParam (p, "drive"), getParam (p, "fmAmount"));
+    }
+    CHECK (n >= 30, "only %d Industrial beats", n);
+}
+
+// Goertzel power at one frequency
+static double toneEnergy (const std::vector<float>& y, double hz)
+{
+    const double c = 2.0 * std::cos (2.0 * kPi * hz / kFs);
+    double s1 = 0, s2 = 0;
+    for (float x : y) { const double s0 = x + c * s1 - s2; s2 = s1; s1 = s0; }
+    return (s1 * s1 + s2 * s2 - c * s1 * s2) / (double) std::max<size_t> (1, y.size());
+}
+
+// METAL: the resonator really rings on the snare (vs the same beat with lane L5 zeroed)
+static void metalResonatorAudible()
+{
+    int metal = 0, audible = 0;
+    for (int seed = 1; seed <= 300 && metal < 20; ++seed)
+    {
+        DFAMSynthAudioProcessor a, b;
+        rollForListening (a, true, seed);
+        if (prop (a, "beatSnare") != "METAL") continue;
+        const int sStep = prop (a, "beatPattern").indexOfChar ('S');
+        if (sStep < 0) continue;
+        ++metal;
+        rollForListening (b, true, seed);
+        for (int s = 0; s < 16; ++s) setParam (b, LaneTargets::stepParamId (4, s).toRawUTF8(), 0.0f);
+        slowClock (a);
+        slowClock (b);
+        const double hz = getParam (a, "resoTune"), t0 = 0.5 * sStep;
+        const auto ya = renderProc (a, t0 + 0.3), yb = renderProc (b, t0 + 0.3);
+        const double gain = db (std::sqrt (toneEnergy (slice (ya, t0 + 0.03, t0 + 0.25), hz) / std::max (1e-20, toneEnergy (slice (yb, t0 + 0.03, t0 + 0.25), hz))));
+        audible += gain > 10.0;
+    }
+    CHECK (metal >= 10 && audible >= (int) (0.8 * metal), "METAL resonator audible (>10 dB at its pitch) on %d of %d snares", audible, metal);
 }
 
 // ---- runner ----------------------------------------------------------------
@@ -1506,6 +1621,10 @@ static const Test tests[] = {
     { "kickTypesSoundDifferent", kickTypesSoundDifferent },
     { "bassTypesSoundDifferent", bassTypesSoundDifferent },
     { "recipesBounded", recipesBounded },
+    { "snareAndHatsBrightForEveryKick", snareAndHatsBrightForEveryKick },
+    { "kickNotCutOff", kickNotCutOff },
+    { "industrialKeepsDrive", industrialKeepsDrive },
+    { "metalResonatorAudible", metalResonatorAudible },
 };
 
 int main (int argc, char* argv[])
