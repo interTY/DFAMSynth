@@ -203,6 +203,7 @@ public:
 
         runAutoRandomize (running, newTriggers);
         updateLaneMarks();
+        updateDelayTimeKnob();
 
         // Preset name may change underneath us (host state recall)
         auto name = state.state.getProperty ("presetName", "Init").toString();
@@ -281,6 +282,8 @@ private:
     }
 
     std::vector<Knob*> allKnobs;
+    Knob* delayTimeKnob = nullptr;
+    Knob* delayDivKnob = nullptr;
     Knob* knob (const juce::String& id, const juce::String& legend)
     {
         auto* k = make<Knob> (state, id, legend);
@@ -409,9 +412,12 @@ private:
         };
 
         auto* lfoWave = make<LegendCombo> (state, "lfoWave", "WAVE");
+        // With SYNC on, TIME shows note values: a second knob in the same place
+        delayDivKnob = make<Knob> (state, "delayDiv", "TIME");
         row3 = {
-            { "DELAY", { { knob ("delayTime", "TIME"), 1 }, { knob ("delayFeedback", "FEEDBACK"), 1 },
-                         { knob ("delayFilter", "TONE"), 1 }, { knob ("delayMix", "MIX"), 1 } } },
+            { "DELAY", { { delayTimeKnob = knob ("delayTime", "TIME"), 1 }, { knob ("delayFeedback", "FEEDBACK"), 1 },
+                         { knob ("delayFilter", "TONE"), 1 }, { knob ("delayMix", "MIX"), 1 },
+                         { make<ToggleChip> (state, "delaySync", "SYNC", Theme::cool), 1 } } },
             { "RING MOD", { { knob ("ringModFreq", "FREQ"), 1 }, { knob ("ringModMix", "MIX"), 1 } } },
             { "REVERB", { { knob ("reverbDecay", "SIZE"), 1 }, { knob ("reverbFilter", "TONE"), 1 }, { knob ("reverbMix", "MIX"), 1 } } },
             { "LFO", { { knob ("lfoRate", "RATE"), 1 }, { lfoWave, 1.3f }, { make<ToggleChip> (state, "lfoSync", "SYNC", Theme::cool), 1 } } },
@@ -597,6 +603,8 @@ private:
         layoutRow (row1, { margin, 60, w, 122 });
         layoutRow (row2, { margin, 190, w, 122 });
         layoutRow (row3, { margin, 320, w, 114 });
+        delayDivKnob->setBounds (delayTimeKnob->getBounds());
+        updateDelayTimeKnob();
         layoutRow (row4, { margin, 442, 880, 114 });
     }
 
@@ -771,6 +779,14 @@ private:
             p->setValueNotifyingHost (p->convertTo0to1 (value));
             p->endChangeGesture();
         }
+    }
+
+    // SYNC on: the TIME slot shows the note-value knob instead of the ms knob
+    void updateDelayTimeKnob()
+    {
+        const bool sync = state.getRawParameterValue ("delaySync")->load() > 0.5f;
+        delayDivKnob->setVisible (sync);
+        delayTimeKnob->setVisible (! sync);
     }
 
     void updateLaneMarks()

@@ -63,6 +63,8 @@ public:
     float getLaneDisplayValue(int lane) const { return lane >= 0 && lane < LaneTargets::kNumFreeLanes ? laneDisplay[(size_t) lane].load(std::memory_order_relaxed) : -1.0f; }
     int getLaneTarget(int lane) const { return lane >= 0 && lane < LaneTargets::kNumFreeLanes ? laneTargetNow[(size_t) lane].load(std::memory_order_relaxed) : 0; }
     static constexpr int kLaneControlInterval = 32;
+    // Length of a delay-sync note value (delayDiv index) in beats
+    static double delayDivisionBeats(int index);
     // Current step of a sequencer row (0 pitch, 1 velocity, 2 pan, 3..7 = L1..L5)
     int getLanePosition(int row) const { return row >= 0 && row < 8 ? uiLanePos[(size_t) row].load(std::memory_order_relaxed) : 0; }
     bool isSequencerRunning() const { return uiRunning.load(); }
@@ -184,6 +186,8 @@ private:
     std::atomic<float>* tempoMultParam = nullptr;
     std::atomic<float>* seqRunParam = nullptr;
     std::atomic<float>* pitchGlideParam = nullptr;
+    std::atomic<float>* delaySyncParam = nullptr;
+    std::atomic<float>* delayDivParam = nullptr;
     std::array<juce::RangedAudioParameter*, LaneTargets::table.size()> laneTargetRanged = {};
     LaneGlide pitchGlider, panGlider;
     std::array<LaneGlide, LaneTargets::kNumFreeLanes> laneGliders;

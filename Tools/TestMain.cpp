@@ -1022,6 +1022,55 @@ static void shrinkLengthWhilePlaying()
     CHECK (p.getLanePosition (3) >= 0 && p.getLanePosition (3) < 4, "L1 position %d after length 4", p.getLanePosition (3));
 }
 
+// ---- Delay sync --------------------------------------------------------------
+
+// One short hit through a 100 % wet, no-feedback delay; returns the echo time in seconds
+static double echoTime (float tempo, int div, int rateIdx = 2)
+{
+    DFAMSynthAudioProcessor p;
+    deterministicPatch (p);
+    setParam (p, "seqRun", 0.0f);
+    setParam (p, "tempo", tempo);
+    setParam (p, "tempoMult", (float) rateIdx);
+    setParam (p, "vcaDecay", 10.0f);
+    setParam (p, "filterCutoff", 5000.0f);
+    for (auto* id : { "resoMix", "reverbMix", "ringModMix" }) setParam (p, id, 0.0f);
+    setParam (p, "delayMix", 1.0f);
+    setParam (p, "delayFeedback", 0.0f);
+    setParam (p, "delaySync", 1.0f);
+    setParam (p, "delayDiv", (float) div);
+    p.setPlayConfigDetails (0, 2, kFs, 512);
+    p.prepareToPlay (kFs, 512);
+    p.triggerManual();
+    const auto y = renderBlocks (p, 2.5, 512, false);
+    float hit = 0;
+    for (size_t i = 0; i < (size_t) (0.05 * kFs); ++i) hit = std::max (hit, std::abs (y[i]));
+    for (size_t i = (size_t) (0.08 * kFs); i < y.size(); ++i)
+        if (std::abs (y[i]) > 0.3f * hit) return (double) i / kFs;
+    return -1.0;
+}
+
+static void delaySyncTime()
+{
+    // choices: 0 1/32, 1 1/16T, 2 1/16, 3 1/16D, 4 1/8T, 5 1/8, 6 1/8D, 7 1/4T, 8 1/4, 9 1/4D, 10 1/2
+    const double a = echoTime (120.0f, 6), b = echoTime (100.0f, 6), c = echoTime (120.0f, 8);
+    CHECK (std::abs (a - 0.375) < 0.004, "1/8D at 120 BPM: echo at %.4f s, want 0.375", a);
+    CHECK (std::abs (b - 0.45) < 0.004, "1/8D at 100 BPM: echo at %.4f s, want 0.45", b);
+    CHECK (std::abs (c - 0.5) < 0.004, "1/4 at 120 BPM: echo at %.4f s, want 0.5", c);
+}
+
+static void delaySyncIgnoresRate()
+{
+    const double a = echoTime (120.0f, 6, 3);
+    CHECK (std::abs (a - 0.375) < 0.004, "RATE 2x: echo at %.4f s, want 0.375 (song tempo, not RATE)", a);
+}
+
+static void delaySyncClamp()
+{
+    const double a = echoTime (30.0f, 10);   // 1/2 at 30 BPM = 4 s > buffer
+    CHECK (a > 1.5 && a <= 2.05, "1/2 at 30 BPM: echo at %.4f s, want clamped to ~2 s", a);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -1067,6 +1116,9 @@ static const Test tests[] = {
     { "laneLengthParams", laneLengthParams },
     { "polymeterCutoff", polymeterCutoff },
     { "shrinkLengthWhilePlaying", shrinkLengthWhilePlaying },
+    { "delaySyncTime", delaySyncTime },
+    { "delaySyncIgnoresRate", delaySyncIgnoresRate },
+    { "delaySyncClamp", delaySyncClamp },
 };
 
 int main (int argc, char* argv[])

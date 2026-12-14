@@ -55,6 +55,7 @@ namespace
             set ("ringModMix", 0.0f);
             set ("ringModFreq", range (200.0f, 1200.0f));
             set ("lfoSync", 1.0f);
+            set ("delaySync", 0.0f);
             set ("lfoWave", 0.0f);
         }
     };
@@ -448,10 +449,9 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
 
     // ---- FX: optional dotted-8th echo
     const bool echo = w.chance (0.4f);
-    float tempo = 120.0f;
-    if (auto* t = state.getRawParameterValue ("tempo"))
-        tempo = t->load();
-    w.set ("delayTime", echo ? juce::jlimit (0.0f, 2.0f, 60.0f / tempo * 0.75f) : 0.0f);
+    w.set ("delayTime", 0.0f);
+    w.set ("delaySync", echo ? 1.0f : 0.0f);                       // echo follows the tempo
+    w.set ("delayDiv", (float) w.pick ({ 6, 6, 8, 4 }));          // 1/8 dotted, 1/4, 1/8 triplet
     w.set ("delayMix", echo ? w.range (0.14f, 0.24f) : 0.0f);
     w.set ("delayFeedback", w.range (0.3f, 0.45f));
     w.set ("delayFilter", w.range (1800.0f, 4000.0f));

@@ -71,6 +71,8 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
     delayFeedbackParam = apvts.getRawParameterValue("delayFeedback");
     delayFilterParam = apvts.getRawParameterValue("delayFilter");
     delayMixParam = apvts.getRawParameterValue("delayMix");
+    delaySyncParam = apvts.getRawParameterValue("delaySync");
+    delayDivParam = apvts.getRawParameterValue("delayDiv");
 
     // Reverb
     reverbDecayParam = apvts.getRawParameterValue("reverbDecay");
@@ -296,6 +298,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("delayTime", 1), "Delay Time",
         juce::NormalisableRange<float>(0.0f, 2.0f, 0.0001f, 0.25f), 0.0f, floatAttr(Fmt::Seconds)));
+
+    // Delay sync: TIME becomes a note value that follows the song tempo
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("delaySync", 1), "Delay Sync", false));
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID("delayDiv", 1), "Delay Time (Sync)",
+        juce::StringArray("1/32", "1/16T", "1/16", "1/16D", "1/8T", "1/8", "1/8D", "1/4T", "1/4", "1/4D", "1/2"), 5));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("delayFeedback", 1), "Delay Feedback",
@@ -814,6 +823,11 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     float delayFeedback = delayFeedbackParam->load();
     float delayFilterCutoff = delayFilterParam->load();
     float delayMix = delayMixParam->load();
+    const bool delaySync = delaySyncParam->load() > 0.5f;
+    // note value in seconds at the song tempo (host tempo with HOST SYNC; not the RATE multiplier),
+    // capped at the 2 s the delay line holds
+    const float delaySyncSeconds = static_cast<float>(std::min(2.0,
+        delayDivisionBeats(juce::roundToInt(delayDivParam->load())) * 60.0 / std::max(1.0f, tempo / tempoMult)));
 
     // Reverb parameters
     float reverbDecay = reverbDecayParam->load();
@@ -1406,7 +1420,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
         // Combine Karplus-Strong pitch-based delay with base delay time slider
         // Base slider adds offset for fine-tuning or longer echo effects
-        float totalDelayTime = ksDelayTimeSeconds + delayTimeSeconds;
+        float totalDelayTime = delaySync ? delaySyncSeconds : ksDelayTimeSeconds + delayTimeSeconds;
         // Fractional delay with linear interpolation - integer delays detuned the
         // Karplus-Strong pitch badly at high notes (e.g. +36 st was ~30 cents off)
         double delaySamplesF = std::clamp(static_cast<double>(totalDelayTime) * currentSampleRate,
@@ -1543,6 +1557,12 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         wp = (wp + 1) % scopeSize;
     }
     scopeWritePos.store(wp, std::memory_order_release);
+}
+
+double DFAMSynthAudioProcessor::delayDivisionBeats(int index)
+{
+    static const double beats[] = { 0.125, 1.0 / 6.0, 0.25, 0.375, 1.0 / 3.0, 0.5, 0.75, 2.0 / 3.0, 1.0, 1.5, 2.0 };
+    return beats[juce::jlimit(0, 10, index)];
 }
 
 bool DFAMSynthAudioProcessor::hasEditor() const
