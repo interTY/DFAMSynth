@@ -19,17 +19,18 @@ namespace
         float rndMin, rndMax;   // randomize range
         const char* glideId;    // per-lane glide parameter, nullptr = none
         int freeLane;           // 0..4 for the assignable lanes, -1 for the fixed ones
+        const char* lenId;      // lane length parameter (1..16)
     };
 
     const LaneSpec laneSpecs[] = {
-        { "PITCH",     "pitch", "seqPitch", true,  -24.0f, 24.0f, "pitchGlide", -1 },
-        { "VELOCITY",  "vel",   "seqVel",   false,   0.0f,  1.0f, nullptr,      -1 },
-        { "PAN",       "pan",   "seqPan",   false,  -1.0f,  1.0f, "panGlide",   -1 },
-        { "L1",        "lane1", "lane1_",   false,  -1.0f,  1.0f, "laneGlide1",  0 },
-        { "L2",        "lane2", "lane2_",   false,  -1.0f,  1.0f, "laneGlide2",  1 },
-        { "L3",        "lane3", "lane3_",   false,  -1.0f,  1.0f, "laneGlide3",  2 },
-        { "L4",        "lane4", "lane4_",   false,  -1.0f,  1.0f, "laneGlide4",  3 },
-        { "L5",        "lane5", "lane5_",   false,  -1.0f,  1.0f, "laneGlide5",  4 },
+        { "PITCH",     "pitch", "seqPitch", true,  -24.0f, 24.0f, "pitchGlide", -1, "lenPitch" },
+        { "VELOCITY",  "vel",   "seqVel",   false,   0.0f,  1.0f, nullptr,      -1, "lenVel" },
+        { "PAN",       "pan",   "seqPan",   false,  -1.0f,  1.0f, "panGlide",   -1, "lenPan" },
+        { "L1",        "lane1", "lane1_",   false,  -1.0f,  1.0f, "laneGlide1",  0, "laneLen1" },
+        { "L2",        "lane2", "lane2_",   false,  -1.0f,  1.0f, "laneGlide2",  1, "laneLen2" },
+        { "L3",        "lane3", "lane3_",   false,  -1.0f,  1.0f, "laneGlide3",  2, "laneLen3" },
+        { "L4",        "lane4", "lane4_",   false,  -1.0f,  1.0f, "laneGlide4",  3, "laneLen4" },
+        { "L5",        "lane5", "lane5_",   false,  -1.0f,  1.0f, "laneGlide5",  4, "laneLen5" },
     };
     constexpr int numLanes = 8;
 }
@@ -187,9 +188,17 @@ public:
         if (shownStep != displayedStep)
         {
             displayedStep = shownStep;
-            for (auto& lane : lanes)
-                lane->setActiveStep (shownStep);
             repaint (stepHeaderArea);
+        }
+        // every lane has its own play-head (lanes can have different lengths)
+        for (int l = 0; l < numLanes && l < (int) lanes.size(); ++l)
+        {
+            const int pos = running ? proc.getLanePosition (l) : -1;
+            if (pos != shownLaneStep[(size_t) l])
+            {
+                shownLaneStep[(size_t) l] = pos;
+                lanes[(size_t) l]->setActiveStep (pos);
+            }
         }
 
         runAutoRandomize (running, newTriggers);
@@ -304,6 +313,8 @@ private:
     std::array<std::unique_ptr<juce::Slider>, numLanes> glideSliders;
     std::array<std::unique_ptr<APVTS::SliderAttachment>, numLanes> glideAttachments;
     std::array<std::unique_ptr<LaneHeader>, numLanes> laneHeaders;
+    std::array<std::unique_ptr<LengthBox>, numLanes> lengthBoxes;
+    std::array<int, numLanes> shownLaneStep {};
     SegmentedControl* rateSeg = nullptr;
     SegmentedControl* dirSeg = nullptr;
     LegendCombo* scaleCombo = nullptr;
@@ -437,9 +448,11 @@ private:
         for (int l = 0; l < numLanes; ++l)
         {
             juce::StringArray ids;
-            for (int s = 1; s <= 8; ++s)
+            for (int s = 1; s <= StepLane::kSteps; ++s)
                 ids.add (laneSpecs[l].idPrefix + juce::String (s));
-            lanes.push_back (std::make_unique<StepLane> (state, ids, laneSpecs[l].snap));
+            lanes.push_back (std::make_unique<StepLane> (state, ids, laneSpecs[l].snap, laneSpecs[l].lenId));
+            lengthBoxes[(size_t) l] = std::make_unique<LengthBox> (state, laneSpecs[l].lenId);
+            addAndMakeVisible (*lengthBoxes[(size_t) l]);
             addAndMakeVisible (*lanes.back());
 
             rndButtons[(size_t) l] = std::make_unique<juce::TextButton> ("RND");
@@ -615,7 +628,7 @@ private:
         freezeButton.setBounds (chips.withTrimmedLeft (4));
 
         // Lane headers + lanes
-        laneHeaderArea = inner.removeFromLeft (262);
+        laneHeaderArea = inner.removeFromLeft (300);
         laneHeaderArea.removeFromTop (20);
         inner.removeFromLeft (6);
         stepHeaderArea = inner.removeFromTop (20);
@@ -632,6 +645,8 @@ private:
             autoButtons[(size_t) l]->setBounds (buttons.removeFromRight (74));
             buttons.removeFromRight (4);
             rndButtons[(size_t) l]->setBounds (buttons);
+            hdr.removeFromRight (4);
+            lengthBoxes[(size_t) l]->setBounds (hdr.removeFromRight (28).withSizeKeepingCentre (28, bh));
             hdr.removeFromRight (4);
             auto glideArea = hdr.removeFromRight (laneH);
             if (glideSliders[(size_t) l] != nullptr)
@@ -691,7 +706,7 @@ private:
         // Step numbers
         if (! lanes.empty())
         {
-            for (int s = 0; s < 8; ++s)
+            for (int s = 0; s < StepLane::kSteps; ++s)
             {
                 auto cell = lanes[0]->cellBounds (s).translated ((float) lanes[0]->getX(), 0.0f);
                 auto r = juce::Rectangle<float> (cell.getX(), (float) stepHeaderArea.getY(), cell.getWidth(), (float) stepHeaderArea.getHeight());
@@ -795,13 +810,13 @@ private:
     void randomizeLane (int l)
     {
         const auto& spec = laneSpecs[l];
-        for (int s = 1; s <= 8; ++s)
+        for (int s = 1; s <= StepLane::kSteps; ++s)
             setParam (spec.idPrefix + juce::String (s), spec.rndMin + rng.nextFloat() * (spec.rndMax - spec.rndMin));
     }
 
     void resetLane (int l)
     {
-        for (int s = 1; s <= 8; ++s)
+        for (int s = 1; s <= StepLane::kSteps; ++s)
             if (auto* p = state.getParameter (laneSpecs[l].idPrefix + juce::String (s)))
                 setParam (p->paramID, p->convertFrom0to1 (p->getDefaultValue()));
     }

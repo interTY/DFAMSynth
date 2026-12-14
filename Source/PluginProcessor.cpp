@@ -47,15 +47,19 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
     {
         laneTargetParams[(size_t) l] = apvts.getRawParameterValue(LaneTargets::targetParamId(l));
         laneGlideParams[(size_t) l] = apvts.getRawParameterValue(LaneTargets::glideParamId(l));
-        for (int i = 0; i < 8; ++i)
+        for (int i = 0; i < Sequencer::MAX_STEPS; ++i)
             laneStepParams[(size_t) l][(size_t) i] = apvts.getRawParameterValue(LaneTargets::stepParamId(l, i));
+        laneLenParams[(size_t) l] = apvts.getRawParameterValue(LaneTargets::lenParamId(l));
     }
+    fixedLenParams[0] = apvts.getRawParameterValue("lenPitch");
+    fixedLenParams[1] = apvts.getRawParameterValue("lenVel");
+    fixedLenParams[2] = apvts.getRawParameterValue("lenPan");
     for (size_t t = 1; t < LaneTargets::table.size(); ++t)
         laneTargetRanged[t] = dynamic_cast<juce::RangedAudioParameter*>(apvts.getParameter(LaneTargets::table[t].paramId));
     droneParam = apvts.getRawParameterValue("drone");
     midiHoldParam = apvts.getRawParameterValue("midiHold");
 
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < Sequencer::MAX_STEPS; ++i)
     {
         seqPitchParams[i] = apvts.getRawParameterValue("seqPitch" + juce::String(i + 1));
         seqVelParams[i] = apvts.getRawParameterValue("seqVel" + juce::String(i + 1));
@@ -397,8 +401,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("midiHold", 1), "MIDI Hold", false));
 
-    // Sequencer step parameters
-    for (int i = 0; i < 8; ++i)
+    // Sequencer step parameters (16 per lane; each lane plays its own length)
+    for (int i = 0; i < Sequencer::MAX_STEPS; ++i)
     {
         juce::String num = juce::String(i + 1);
 
@@ -416,12 +420,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
 
     }
 
+    // Lane lengths (1..16 steps): lanes of different lengths drift against each other
+    for (auto* id : { "lenPitch", "lenVel", "lenPan" })
+        params.push_back(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID(id, 1), juce::String(id).replace("len", "Length "), 1, Sequencer::MAX_STEPS, Sequencer::NUM_STEPS));
+
     // Free lanes: each modulates one assignable knob per step, as an offset
     // around the knob (-1..+1 = -100..+100 % of the knob's range)
     for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
     {
         const juce::String ln (l + 1);
-        for (int i = 0; i < 8; ++i)
+        for (int i = 0; i < Sequencer::MAX_STEPS; ++i)
             params.push_back(std::make_unique<juce::AudioParameterFloat>(
                 juce::ParameterID(LaneTargets::stepParamId(l, i), 1), "Lane " + ln + " Step " + juce::String(i + 1),
                 juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Bipolar)));
@@ -434,6 +443,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID(LaneTargets::glideParamId(l), 1), "Lane " + ln + " Glide",
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Percent)));
+        params.push_back(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID(LaneTargets::lenParamId(l), 1), "Lane " + ln + " Length", 1, Sequencer::MAX_STEPS, Sequencer::NUM_STEPS));
     }
 
     // ===== SCALE QUANTIZATION =====
@@ -861,7 +872,9 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     reverb.setParameters(reverbParams);
 
     // Update sequencer step parameters (with scale quantization)
-    for (int i = 0; i < 8; ++i)
+    for (int k = 0; k < 3; ++k)
+        sequencer.setLaneLength(k, juce::roundToInt(fixedLenParams[(size_t) k]->load()));
+    for (int i = 0; i < Sequencer::MAX_STEPS; ++i)
     {
         float rawPitch = seqPitchParams[i]->load();
         float quantizedPitch = quantizePitchToScale(rawPitch, scaleType, scaleRoot);
@@ -919,7 +932,8 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         laneBase[t] = *laneLocal[t];
 
     std::array<int, LaneTargets::kNumFreeLanes> laneTarget {};
-    std::array<std::array<float, 8>, LaneTargets::kNumFreeLanes> laneSteps {};
+    std::array<std::array<float, Sequencer::MAX_STEPS>, LaneTargets::kNumFreeLanes> laneSteps {};
+    std::array<int, LaneTargets::kNumFreeLanes> laneLen {};
     std::array<float, LaneTargets::kNumFreeLanes> laneGlideAmt {};
     bool anyLane = false;
     for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
@@ -932,8 +946,9 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         laneTargetNow[(size_t) l].store(t, std::memory_order_relaxed);
         anyLane |= t != 0;
         laneGlideAmt[(size_t) l] = laneGlideParams[(size_t) l]->load();
-        for (int i = 0; i < 8; ++i)
+        for (int i = 0; i < Sequencer::MAX_STEPS; ++i)
             laneSteps[(size_t) l][(size_t) i] = juce::jlimit(-1.0f, 1.0f, laneStepParams[(size_t) l][(size_t) i]->load());
+        laneLen[(size_t) l] = juce::jlimit(1, Sequencer::MAX_STEPS, juce::roundToInt(laneLenParams[(size_t) l]->load()));
     }
     std::array<bool, LaneTargets::table.size()> laneTargeted {};
     for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
@@ -1100,10 +1115,10 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
         // Lanes follow the current step (held while the sequencer is stopped)
         {
-            const int cur = juce::jlimit(0, 7, sequencer.getCurrentStep());
             const double sps = sequencer.getSamplesPerStep();
             for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
             {
+                const int cur = Sequencer::lanePosition(sequencer.getTick(), laneLen[(size_t) l], sequencer.getDirection());
                 laneGliders[(size_t) l].setTarget(laneSteps[(size_t) l][(size_t) cur], laneGlideAmt[(size_t) l], sps, laneMinRamp);
                 laneGliders[(size_t) l].process();
             }
@@ -1510,6 +1525,14 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
     // Publish state for the UI
     uiStep.store(sequencer.getCurrentStep(), std::memory_order_relaxed);
+    {
+        const auto t = sequencer.getTick();
+        const int dir = sequencer.getDirection();
+        for (int k = 0; k < 3; ++k)
+            uiLanePos[(size_t) k].store(Sequencer::lanePosition(t, juce::roundToInt(fixedLenParams[(size_t) k]->load()), dir), std::memory_order_relaxed);
+        for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
+            uiLanePos[(size_t) (3 + l)].store(Sequencer::lanePosition(t, laneLen[(size_t) l], dir), std::memory_order_relaxed);
+    }
     uiRunning.store(sequencer.isRunning(), std::memory_order_relaxed);
 
     int wp = scopeWritePos.load(std::memory_order_relaxed);

@@ -117,7 +117,16 @@ namespace
     // Returns the auto-randomize keys of the lanes that got a target.
     // allowPitch: VCO2 FREQ may be rolled (drums: detuned hits are fine; a
     // groove would go off-scale, the lane steps are not quantised)
-    juce::StringArray rollFreeLanes (Writer& w, const float* waveSteps, bool allowPitch)
+    // Steps 9-16 of a fixed lane repeat steps 1-8 (so lengthening it stays musical)
+    void copyFirstEight (Writer& w, const char* prefix)
+    {
+        for (int i = 0; i < 8; ++i)
+            if (auto* v = w.state.getRawParameterValue (prefix + juce::String (i + 1)))
+                w.step (prefix, i + 8, v->load());
+    }
+
+    // lengthMode 0: Random Beat (8, or 3/5/6/7 for polymeter), 1: Random Groove (8, or 4/6)
+    juce::StringArray rollFreeLanes (Writer& w, const float* waveSteps, bool allowPitch, int lengthMode)
     {
         static const char* subset[] = { "filterCutoff", "filterRes", "resoDecay", "resoTone", "resoMix", "delayMix",
                                         "delayFeedback", "fmAmount", "noiseLevel", "vco1Wave", "ringModFreq", "vco2Freq" };
@@ -126,7 +135,8 @@ namespace
         {
             w.set (LaneTargets::targetParamId (l), 0.0f);
             w.set (LaneTargets::glideParamId (l), 0.0f);
-            for (int i = 0; i < 8; ++i)
+            w.set (LaneTargets::lenParamId (l), 8.0f);
+            for (int i = 0; i < 16; ++i)
                 w.set (LaneTargets::stepParamId (l, i), 0.0f);
         }
 
@@ -150,11 +160,13 @@ namespace
             const int l = lanes[k];
             const juce::String id (subset[targets[k]]);
             w.set (LaneTargets::targetParamId (l), (float) LaneTargets::indexOf (id));
-            for (int i = 0; i < 8; ++i)
+            for (int i = 0; i < 16; ++i)
             {
-                const float v = (waveSteps != nullptr && id == "vco1Wave") ? waveSteps[i] : w.range (-0.3f, 0.3f);
+                const float v = (waveSteps != nullptr && id == "vco1Wave") ? waveSteps[i % 8] : w.range (-0.3f, 0.3f);
                 w.set (LaneTargets::stepParamId (l, i), juce::jlimit (-0.3f, 0.3f, v));
             }
+            if (w.chance (0.5f))
+                w.set (LaneTargets::lenParamId (l), lengthMode == 0 ? (float) w.pick ({ 3, 5, 6, 7 }) : (float) w.pick ({ 4, 6 }));
             w.set (LaneTargets::glideParamId (l), w.chance (0.5f) ? w.range (0.2f, 0.8f) : 0.0f);
             keys.add ("lane" + juce::String (l + 1));
         }
@@ -299,7 +311,11 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
     // ---- Keep it moving: 1-2 timbre lanes mutate on their own (never pitch or
     // velocity, so the rhythm and the drum roles stay intact)
     juce::StringArray evolving { "pan" };
-    evolving.addArray (rollFreeLanes (w, waveSteps, true));
+    evolving.addArray (rollFreeLanes (w, waveSteps, true, 0));
+    for (auto* prefix : { "seqPitch", "seqVel", "seqPan" })
+        copyFirstEight (w, prefix);
+    for (auto* id : { "lenPitch", "lenVel", "lenPan" })
+        w.set (id, 8.0f);
     const int numEvolving = 1 + rng.nextInt (2);
     for (int n = 0; n < numEvolving && evolving.size() > 0; ++n)
     {
@@ -443,7 +459,22 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     w.set ("reverbFilter", w.range (2500.0f, 6000.0f));
     w.set ("reverbMix", w.range (0.0f, 0.1f));
 
-    rollFreeLanes (w, nullptr, false);
+    rollFreeLanes (w, nullptr, false, 1);
+
+    // 8 or 16 steps: the second bar repeats the first with two notes changed
+    for (auto* prefix : { "seqPitch", "seqVel", "seqPan" })
+        copyFirstEight (w, prefix);
+    const bool longBar = w.chance (0.5f);
+    if (longBar)
+        for (int n = 0; n < 2; ++n)
+        {
+            const int i = 8 + rng.nextInt (8);
+            if (state.getRawParameterValue ("seqVel" + juce::String (i + 1))->load() > 0.0f)
+                w.step ("seqPitch", i, juce::jlimit (-24.0f, 24.0f, (float) (base + randomNote())));
+        }
+    w.set ("lenPitch", longBar ? 16.0f : 8.0f);
+    w.set ("lenVel", longBar ? 16.0f : 8.0f);
+    w.set ("lenPan", 8.0f);
 }
 
 //==============================================================================
@@ -451,6 +482,6 @@ void Randomizer::autoRandomizeFreeLane (APVTS& state, int lane, juce::Random& rn
 {
     if (lane < 0 || lane >= LaneTargets::kNumFreeLanes) return;
     Writer w { state, rng };
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < 16; ++i)
         w.set (LaneTargets::stepParamId (lane, i), w.range (-0.3f, 0.3f));
 }

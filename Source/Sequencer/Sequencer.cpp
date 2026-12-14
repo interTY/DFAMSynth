@@ -18,9 +18,8 @@ void Sequencer::prepare(double newSampleRate)
 
 void Sequencer::reset()
 {
-    currentStep = 0;
+    tick = 0;
     sampleCounter = 0.0;
-    pingPongDir = 1;
     lastHostTick = -1;
 }
 
@@ -33,19 +32,19 @@ void Sequencer::setTempo(float bpm)
 
 void Sequencer::setStepPitch(int step, float semitones)
 {
-    if (step >= 0 && step < NUM_STEPS)
+    if (step >= 0 && step < MAX_STEPS)
         stepPitch[step] = std::clamp(semitones, -24.0f, 24.0f);
 }
 
 void Sequencer::setStepVelocity(int step, float velocity)
 {
-    if (step >= 0 && step < NUM_STEPS)
+    if (step >= 0 && step < MAX_STEPS)
         stepVelocity[step] = std::clamp(velocity, 0.0f, 1.0f);
 }
 
 void Sequencer::setStepPan(int step, float pan)
 {
-    if (step >= 0 && step < NUM_STEPS)
+    if (step >= 0 && step < MAX_STEPS)
         stepPan[step] = std::clamp(pan, -1.0f, 1.0f);
 }
 
@@ -70,30 +69,33 @@ void Sequencer::setDirection(int dir)
     direction = std::clamp(dir, 0, 2);
 }
 
+int Sequencer::lanePosition(long long t, int length, int dir)
+{
+    if (length < 1) length = 1;
+    if (length > MAX_STEPS) length = MAX_STEPS;
+    if (t < 0) t = 0;
+    if (length == 1) return 0;
+    const long long L = length;
+    if (dir == 1)  // backward: step 1, then L, L-1, ...
+        return static_cast<int>((L - t % L) % L);
+    if (dir == 2)  // ping-pong: 0..L-1..1, period 2(L-1)
+    {
+        const long long period = 2 * (L - 1);
+        const long long m = t % period;
+        return static_cast<int>(m < L ? m : period - m);
+    }
+    return static_cast<int>(t % L);
+}
+
+void Sequencer::setLaneLength(int fixedLane, int length)
+{
+    if (fixedLane >= 0 && fixedLane < 3)
+        laneLength[static_cast<size_t>(fixedLane)] = std::clamp(length, 1, MAX_STEPS);
+}
+
 void Sequencer::stepForward()
 {
-    if (direction == 0)  // Forward
-    {
-        currentStep = (currentStep + 1) % NUM_STEPS;
-    }
-    else if (direction == 1)  // Backward
-    {
-        currentStep = (currentStep - 1 + NUM_STEPS) % NUM_STEPS;
-    }
-    else  // Pingpong
-    {
-        currentStep += pingPongDir;
-        if (currentStep >= NUM_STEPS - 1)
-        {
-            currentStep = NUM_STEPS - 1;
-            pingPongDir = -1;
-        }
-        else if (currentStep <= 0)
-        {
-            currentStep = 0;
-            pingPongDir = 1;
-        }
-    }
+    ++tick;
 }
 
 void Sequencer::advanceStep()
@@ -125,7 +127,7 @@ bool Sequencer::process()
 
     // Swing: on-beat steps get longer and off-beat steps shorter, so the
     // off-beat lands late (classic shuffle). Pair length is unchanged.
-    const bool isOffBeat = (currentStep % 2) == 1;
+    const bool isOffBeat = (tick % 2) == 1;
     const double onFrac = onBeatFraction();
     const double currentStepLength = samplesPerStep * 2.0 * (isOffBeat ? (1.0 - onFrac) : onFrac);
 
@@ -148,24 +150,15 @@ bool Sequencer::processHost(double stepPosition)
     const double pairPos = stepPosition * 0.5;
     const double pairIndex = std::floor(pairPos);
     const double frac = pairPos - pairIndex;
-    const long long tick = static_cast<long long>(pairIndex) * 2 + (frac >= onBeatFraction() ? 1 : 0);
+    const long long hostTick = static_cast<long long>(pairIndex) * 2 + (frac >= onBeatFraction() ? 1 : 0);
 
-    if (tick == lastHostTick)
+    if (hostTick == lastHostTick)
         return false;
 
-    const bool firstTick = (lastHostTick < 0);
-    lastHostTick = tick;
+    lastHostTick = hostTick;
     pendingStartTrigger = false;
-
-    if (direction == 0)
-    {
-        // Forward: lock the step to the host bar position
-        currentStep = static_cast<int>(((tick % NUM_STEPS) + NUM_STEPS) % NUM_STEPS);
-    }
-    else if (!firstTick)
-    {
-        stepForward();
-    }
+    // Every lane is locked to the host's song position, in every direction
+    tick = hostTick < 0 ? 0 : hostTick;
     return true;
 }
 
@@ -173,18 +166,18 @@ float Sequencer::getCurrentPitchMultiplier() const
 {
     // Convert semitones to frequency multiplier
     // multiplier = 2^(semitones/12)
-    float semitones = stepPitch[currentStep];
+    float semitones = stepPitch[static_cast<size_t>(lanePosition(tick, laneLength[0], direction))];
     return std::pow(2.0f, semitones / 12.0f);
 }
 
 float Sequencer::getCurrentVelocity() const
 {
-    return stepVelocity[currentStep];
+    return stepVelocity[static_cast<size_t>(lanePosition(tick, laneLength[1], direction))];
 }
 
 float Sequencer::getCurrentPan() const
 {
-    return stepPan[currentStep];
+    return stepPan[static_cast<size_t>(lanePosition(tick, laneLength[2], direction))];
 }
 
 void Sequencer::updateTiming()

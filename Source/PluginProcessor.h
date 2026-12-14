@@ -63,6 +63,8 @@ public:
     float getLaneDisplayValue(int lane) const { return lane >= 0 && lane < LaneTargets::kNumFreeLanes ? laneDisplay[(size_t) lane].load(std::memory_order_relaxed) : -1.0f; }
     int getLaneTarget(int lane) const { return lane >= 0 && lane < LaneTargets::kNumFreeLanes ? laneTargetNow[(size_t) lane].load(std::memory_order_relaxed) : 0; }
     static constexpr int kLaneControlInterval = 32;
+    // Current step of a sequencer row (0 pitch, 1 velocity, 2 pan, 3..7 = L1..L5)
+    int getLanePosition(int row) const { return row >= 0 && row < 8 ? uiLanePos[(size_t) row].load(std::memory_order_relaxed) : 0; }
     bool isSequencerRunning() const { return uiRunning.load(); }
     int getStepTriggerCount() const { return uiTriggerCount.load(); }
 
@@ -112,6 +114,7 @@ private:
 
     // UI-facing state
     std::atomic<int> uiStep { 0 };
+    std::array<std::atomic<int>, 8> uiLanePos { 0, 0, 0, 0, 0, 0, 0, 0 };
     std::array<std::atomic<float>, LaneTargets::kNumFreeLanes> laneDisplay { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };
     std::array<std::atomic<int>, LaneTargets::kNumFreeLanes> laneTargetNow { 0, 0, 0, 0, 0 };
     std::atomic<bool> uiRunning { false };
@@ -190,7 +193,9 @@ private:
     std::atomic<float>* panGlideParam = nullptr;
     std::array<std::atomic<float>*, LaneTargets::kNumFreeLanes> laneTargetParams = {};
     std::array<std::atomic<float>*, LaneTargets::kNumFreeLanes> laneGlideParams = {};
-    std::array<std::array<std::atomic<float>*, 8>, LaneTargets::kNumFreeLanes> laneStepParams = {};
+    std::array<std::array<std::atomic<float>*, Sequencer::MAX_STEPS>, LaneTargets::kNumFreeLanes> laneStepParams = {};
+    std::array<std::atomic<float>*, LaneTargets::kNumFreeLanes> laneLenParams = {};
+    std::array<std::atomic<float>*, 3> fixedLenParams = {};
     std::atomic<float>* droneParam = nullptr;
 
     // Glide/portamento state
@@ -208,9 +213,9 @@ private:
     int lastMidiNote = -1;
     std::atomic<float>* midiHoldParam = nullptr;
 
-    std::array<std::atomic<float>*, 8> seqPitchParams = {};
-    std::array<std::atomic<float>*, 8> seqVelParams = {};
-    std::array<std::atomic<float>*, 8> seqPanParams = {};
+    std::array<std::atomic<float>*, Sequencer::MAX_STEPS> seqPitchParams = {};
+    std::array<std::atomic<float>*, Sequencer::MAX_STEPS> seqVelParams = {};
+    std::array<std::atomic<float>*, Sequencer::MAX_STEPS> seqPanParams = {};
 
     // Delay parameters
     std::atomic<float>* delayTimeParam = nullptr;

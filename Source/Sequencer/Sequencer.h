@@ -7,7 +7,12 @@
 class Sequencer
 {
 public:
-    static constexpr int NUM_STEPS = 8;
+    static constexpr int NUM_STEPS = 8;    // default lane length
+    static constexpr int MAX_STEPS = 16;
+
+    // Position (0-based) of a lane of the given length after `tick` clock steps
+    // since start. direction: 0 forward, 1 backward (1, L, L-1 ...), 2 ping-pong.
+    static int lanePosition(long long tick, int length, int direction);
 
     Sequencer();
 
@@ -36,8 +41,13 @@ public:
     // Set direction: 0=forward, 1=backward, 2=pingpong
     void setDirection(int dir);
 
-    // Get current step (0-7)
-    int getCurrentStep() const { return currentStep; }
+    // Position of the PITCH lane (0..15)
+    int getCurrentStep() const { return lanePosition(tick, laneLength[0], direction); }
+    // Clock steps since start (or the host's step index when host-locked)
+    long long getTick() const { return tick; }
+    int getDirection() const { return direction; }
+    // Length (1..16) of a fixed lane: 0 pitch, 1 velocity, 2 pan
+    void setLaneLength(int fixedLane, int length);
 
     // Manually advance to next step
     void advanceStep();
@@ -66,20 +76,20 @@ private:
     float tempo = 120.0f;          // BPM
     double samplesPerStep = 0.0;
     double sampleCounter = 0.0;
-    int currentStep = 0;
+    long long tick = 0;
+    std::array<int, 3> laneLength { NUM_STEPS, NUM_STEPS, NUM_STEPS };
     bool running = false;
     float swing = 0.5f;            // 0-1, where 0.5 = no swing
     int direction = 0;             // 0=forward, 1=backward, 2=pingpong
-    int pingPongDir = 1;           // 1=forward, -1=backward (for pingpong mode)
     bool pendingStartTrigger = false;
     long long lastHostTick = -1;
 
     void stepForward();
     double onBeatFraction() const;
 
-    std::array<float, NUM_STEPS> stepPitch = {};      // semitones
-    std::array<float, NUM_STEPS> stepVelocity = {};   // 0-1
-    std::array<float, NUM_STEPS> stepPan = {};        // -1 to +1
+    std::array<float, MAX_STEPS> stepPitch = {};      // semitones
+    std::array<float, MAX_STEPS> stepVelocity = {};   // 0-1
+    std::array<float, MAX_STEPS> stepPan = {};        // -1 to +1
 
     void updateTiming();
 };

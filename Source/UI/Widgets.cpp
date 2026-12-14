@@ -255,10 +255,19 @@ void ToggleChip::mouseDown (const juce::MouseEvent&)
 }
 
 //==============================================================================
-StepLane::StepLane (APVTS& state, const juce::StringArray& paramIDs, bool snapToSemitones)
+StepLane::StepLane (APVTS& state, const juce::StringArray& paramIDs, bool snapToSemitones, const juce::String& lengthParamID)
     : snap (snapToSemitones)
 {
-    for (int i = 0; i < 8; ++i)
+    if (auto* lp = state.getParameter (lengthParamID))
+    {
+        lengthAttachment = std::make_unique<juce::ParameterAttachment> (*lp, [this] (float v)
+        {
+            length = juce::jlimit (1, kSteps, juce::roundToInt (v));
+            repaint();
+        });
+        lengthAttachment->sendInitialUpdate();
+    }
+    for (int i = 0; i < kSteps; ++i)
     {
         params[(size_t) i] = state.getParameter (paramIDs[i]);
         jassert (params[(size_t) i] != nullptr);
@@ -271,19 +280,20 @@ StepLane::StepLane (APVTS& state, const juce::StringArray& paramIDs, bool snapTo
     }
     bipolar = params[0]->getNormalisableRange().start < 0.0f;
     setMouseCursor (juce::MouseCursor::CrosshairCursor);
-    setTooltip ("Click or drag across the steps to draw values. Double-click a step to reset it."
+    setTooltip ("Click or drag across the steps to draw values. Double-click a step to reset it. "
+                "Right-click a step to end the lane there (its length)."
                 + juce::String (snap ? " Hold shift for fine (unsnapped) pitch." : ""));
 }
 
 juce::Rectangle<float> StepLane::cellBounds (int step) const
 {
-    const float w = (float) getWidth() / 8.0f;
+    const float w = (float) getWidth() / (float) kSteps;
     return juce::Rectangle<float> (w * (float) step, 0.0f, w, (float) getHeight()).reduced (3.0f, 2.0f);
 }
 
 int StepLane::stepAt (float x) const
 {
-    return juce::jlimit (0, 7, (int) (x / ((float) getWidth() / 8.0f)));
+    return juce::jlimit (0, kSteps - 1, (int) (x / ((float) getWidth() / (float) kSteps)));
 }
 
 void StepLane::setActiveStep (int step)
@@ -293,8 +303,12 @@ void StepLane::setActiveStep (int step)
 
 void StepLane::paint (juce::Graphics& g)
 {
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < kSteps; ++i)
     {
+        // steps past the lane's end are dimmed (they don't play)
+        const bool pastEnd = i >= length;
+        if (pastEnd)
+            g.beginTransparencyLayer (0.3f);
         auto* p = params[(size_t) i];
         const auto& range = p->getNormalisableRange();
         auto cell = cellBounds (i);
@@ -324,8 +338,8 @@ void StepLane::paint (juce::Graphics& g)
             g.fillRect (inner.getX(), zeroY - 0.5f, inner.getWidth(), 1.0f);
         }
 
-        // Value legend
-        if (cell.getHeight() >= 22.0f)
+        // Value legend (only where it fits)
+        if (cell.getHeight() >= 22.0f && cell.getWidth() >= 34.0f)
         {
             g.setFont (Theme::font (10.0f, hover || active));
             g.setColour (hover || active ? Theme::text : Theme::textDim.withAlpha (0.8f));
@@ -339,6 +353,8 @@ void StepLane::paint (juce::Graphics& g)
 
         g.setColour (active ? Theme::accent.withAlpha (0.9f) : (hover ? Theme::edge.brighter (0.5f) : Theme::edge));
         g.drawRoundedRectangle (cell, 4.0f, active ? 1.5f : 1.0f);
+        if (pastEnd)
+            g.endTransparencyLayer();
     }
 }
 
@@ -376,6 +392,12 @@ void StepLane::setFromMouse (const juce::MouseEvent& e)
 
 void StepLane::mouseDown (const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu())
+    {
+        if (lengthAttachment != nullptr)
+            lengthAttachment->setValueAsCompleteGesture ((float) (stepAt (e.position.x) + 1));
+        return;
+    }
     if (e.getNumberOfClicks() > 1)
         return;
     dragging = true;
@@ -481,4 +503,56 @@ void Led::paint (juce::Graphics& g)
     }
     g.setColour (Theme::textFaint.interpolatedWith (colour, level));
     g.fillEllipse (dot);
+}
+
+//==============================================================================
+LengthBox::LengthBox (APVTS& state, const juce::String& paramID)
+{
+    if (auto* p = state.getParameter (paramID))
+    {
+        attachment = std::make_unique<juce::ParameterAttachment> (*p, [this] (float v)
+        {
+            value = juce::jlimit (1, 16, juce::roundToInt (v));
+            repaint();
+        });
+        attachment->sendInitialUpdate();
+    }
+    setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+    setTooltip ("Lane length (1-16 steps): drag up/down, double-click for 8. Right-click a step also sets the end.");
+}
+
+void LengthBox::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced (0.5f);
+    const bool over = isMouseOver();
+    g.setColour (over ? Theme::panelHi.brighter (0.06f) : Theme::well);
+    g.fillRoundedRectangle (r, 4.0f);
+    g.setColour (value != 8 ? Theme::accent.withAlpha (0.8f) : Theme::edge);
+    g.drawRoundedRectangle (r, 4.0f, 1.0f);
+    g.setFont (Theme::font (11.5f, true));
+    g.setColour (value != 8 ? Theme::accentHi : Theme::textDim);
+    g.drawText (juce::String (value), r.toNearestInt(), juce::Justification::centred, false);
+}
+
+void LengthBox::mouseDown (const juce::MouseEvent&)
+{
+    dragStartValue = value;
+    if (attachment != nullptr) attachment->beginGesture();
+}
+
+void LengthBox::mouseDrag (const juce::MouseEvent& e)
+{
+    const int v = juce::jlimit (1, 16, dragStartValue - e.getDistanceFromDragStartY() / 8);
+    if (v != value && attachment != nullptr)
+        attachment->setValueAsPartOfGesture ((float) v);
+}
+
+void LengthBox::mouseUp (const juce::MouseEvent&)
+{
+    if (attachment != nullptr) attachment->endGesture();
+}
+
+void LengthBox::mouseDoubleClick (const juce::MouseEvent&)
+{
+    if (attachment != nullptr) attachment->setValueAsCompleteGesture (8.0f);
 }

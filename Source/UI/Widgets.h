@@ -89,12 +89,14 @@ private:
 };
 
 //==============================================================================
-// One sequencer lane: 8 drawable bars. Click / drag across to paint values,
-// double-click a step to reset it. Semitone lanes snap (hold shift for fine).
+// One sequencer lane: 16 drawable bars. Click / drag across to paint values,
+// double-click a step to reset it, right-click a step to end the lane there.
+// Steps past the lane's length are dimmed. Semitone lanes snap (shift = fine).
 class StepLane : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    StepLane (APVTS& state, const juce::StringArray& paramIDs, bool snapToSemitones);
+    static constexpr int kSteps = 16;
+    StepLane (APVTS& state, const juce::StringArray& paramIDs, bool snapToSemitones, const juce::String& lengthParamID);
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -111,12 +113,33 @@ private:
     int stepAt (float x) const;
     void setFromMouse (const juce::MouseEvent&);
 
-    std::array<juce::RangedAudioParameter*, 8> params {};
-    std::array<std::unique_ptr<juce::ParameterAttachment>, 8> attachments;
-    std::array<float, 8> values {};
+    std::array<juce::RangedAudioParameter*, kSteps> params {};
+    std::array<std::unique_ptr<juce::ParameterAttachment>, kSteps> attachments;
+    std::array<float, kSteps> values {};
+    std::unique_ptr<juce::ParameterAttachment> lengthAttachment;
+    int length = kSteps;
     bool snap, bipolar = false;
     int activeStep = -1, hoverStep = -1, lastDragStep = -1;
     bool dragging = false;
+};
+
+//==============================================================================
+// Lane length (1..16) as a small number: drag up/down, double-click = 8.
+class LengthBox : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    LengthBox (APVTS& state, const juce::String& paramID);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+
+private:
+    std::unique_ptr<juce::ParameterAttachment> attachment;
+    int value = 8, dragStartValue = 8;
 };
 
 //==============================================================================

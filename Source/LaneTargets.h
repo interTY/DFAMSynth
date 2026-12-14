@@ -70,6 +70,7 @@ namespace LaneTargets
 
     inline juce::String targetParamId (int lane)   { return "laneTarget" + juce::String (lane + 1); }   // lane 0..4
     inline juce::String glideParamId (int lane)    { return "laneGlide" + juce::String (lane + 1); }
+    inline juce::String lenParamId (int lane)      { return "laneLen" + juce::String (lane + 1); }
     inline juce::String stepParamId (int lane, int step) { return "lane" + juce::String (lane + 1) + "_" + juce::String (step + 1); }
 
     // Point a free lane (0..4) at a knob. False (and nothing changes) if the lane

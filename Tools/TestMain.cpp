@@ -7,6 +7,7 @@
 #include "Randomizer.h"
 #include "PluginEditor.h"
 #include "LaneTargets.h"
+#include "Sequencer/Sequencer.h"
 #include "DSP/LaneGlide.h"
 #include <cmath>
 #include <algorithm>
@@ -665,7 +666,7 @@ static void setLane (DFAMSynthAudioProcessor& p, int lane, const char* target, s
 {
     setParam (p, LaneTargets::targetParamId (lane).toRawUTF8(), (float) juce::jmax (0, LaneTargets::indexOf (target)));
     int i = 0;
-    for (int s = 0; s < 8; ++s)
+    for (int s = 0; s < 16; ++s)
         setParam (p, LaneTargets::stepParamId (lane, s).toRawUTF8(), *(steps.begin() + (i++ % (int) steps.size())));
 }
 
@@ -930,6 +931,97 @@ static void grooveNoVco2FreqLane()
     CHECK (found == 0, "Random Groove put VCO2 FREQ on a lane %d times in 300 rolls", found);
 }
 
+// ---- Lane lengths (polymeter) ----------------------------------------------
+
+static void lanePositions()
+{
+    auto seq = [] (int len, int dir, int n)
+    {
+        juce::String r;
+        for (int t = 0; t < n; ++t) r << Sequencer::lanePosition (t, len, dir) << (t + 1 < n ? "," : "");
+        return r;
+    };
+    struct C { int len, dir, n; const char* want; };
+    const C cases[] = {
+        { 3, 0, 4, "0,1,2,0" }, { 3, 1, 4, "0,2,1,0" }, { 3, 2, 6, "0,1,2,1,0,1" }, { 1, 2, 2, "0,0" },
+        { 1, 0, 3, "0,0,0" }, { 1, 1, 3, "0,0,0" }, { 8, 2, 16, "0,1,2,3,4,5,6,7,6,5,4,3,2,1,0,1" },
+        { 16, 0, 17, "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,0" }, { 8, 1, 9, "0,7,6,5,4,3,2,1,0" },
+    };
+    for (auto& c : cases)
+    {
+        const auto got = seq (c.len, c.dir, c.n);
+        CHECK (got == c.want, "len %d dir %d: %s, want %s", c.len, c.dir, got.toRawUTF8(), c.want);
+    }
+    CHECK (Sequencer::lanePosition (5, 0, 0) == 0 && Sequencer::lanePosition (-3, 4, 0) == 0, "bad lengths/ticks must clamp");
+}
+
+static void lanePositionsFromHostTick()
+{
+    for (int dir : { 0, 1, 2 })
+    {
+        Sequencer s;
+        s.prepare (kFs);
+        s.setDirection (dir);
+        s.setRunning (true);
+        for (int k = 0; k <= 40; ++k)
+        {
+            s.processHost ((double) k + 0.25);
+            CHECK (s.getTick() == k, "dir %d: host step %d gives tick %lld", dir, k, s.getTick());
+        }
+    }
+}
+
+static void laneLengthParams()
+{
+    DFAMSynthAudioProcessor p;
+    auto& st = p.getAPVTS();
+    for (auto* id : { "lenPitch", "lenVel", "lenPan", "laneLen1", "laneLen5" })
+    {
+        auto* prm = dynamic_cast<juce::RangedAudioParameter*> (st.getParameter (id));
+        CHECK (prm != nullptr, "%s missing", id);
+        if (prm != nullptr)
+            CHECK (prm->convertFrom0to1 (prm->getDefaultValue()) == 8.0f && prm->getNormalisableRange().start == 1.0f
+                   && prm->getNormalisableRange().end == 16.0f, "%s range/default wrong", id);
+    }
+    CHECK (std::abs (getParam (p, "seqVel16") - 0.8f) < 1e-6f && getParam (p, "seqPitch16") == 0.0f
+           && getParam (p, "seqPan16") == 0.0f && getParam (p, "lane5_16") == 0.0f, "step 16 params missing or wrong default");
+    CHECK (LaneTargets::lenParamId (2) == "laneLen3", "lenParamId");
+}
+
+static void polymeterCutoff()
+{
+    DFAMSynthAudioProcessor p;
+    cleanVoice (p);
+    setParam (p, "vco1Wave", 0.66f);
+    setNorm (p, "filterCutoff", 0.5f);
+    setLane (p, 0, "filterCutoff", { -0.5f, 0.5f, 0.5f });
+    setParam (p, "laneLen1", 3.0f);
+    const auto y = renderProc (p, 4.6);
+    double b[9];
+    for (int k = 0; k < 9; ++k) b[k] = brightness (slice (y, k * 0.5 + 0.1, k * 0.5 + 0.4));
+    for (int k = 0; k < 9; ++k)
+    {
+        const bool dark = k % 3 == 0;
+        const double other = dark ? b[k + 1 < 9 ? k + 1 : k - 1] : b[(k / 3) * 3];
+        CHECK (dark ? b[k] * 4 < other : b[k] > 4 * other, "step %d brightness %.5f vs %.5f (len 3 pattern)", k + 1, b[k], other);
+    }
+}
+
+static void shrinkLengthWhilePlaying()
+{
+    DFAMSynthAudioProcessor p;
+    cleanVoice (p);
+    setParam (p, "tempo", 240.0f);   // 0.125 s per step
+    setLane (p, 0, "filterCutoff", { 0.2f, -0.2f });
+    setParam (p, "laneLen1", 16.0f);
+    renderBlocks (p, 1.5, 64);       // past step 12
+    setParam (p, "laneLen1", 4.0f);
+    const auto y = renderBlocks (p, 1.0, 64, false);
+    float peak;
+    CHECK (allFiniteAndBelow (y, 2.0f, peak), "after shrinking: peak %g", peak);
+    CHECK (p.getLanePosition (3) >= 0 && p.getLanePosition (3) < 4, "L1 position %d after length 4", p.getLanePosition (3));
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -970,6 +1062,11 @@ static const Test tests[] = {
     { "laneLevelNoClick", laneLevelNoClick },
     { "autoFreeLaneModerate", autoFreeLaneModerate },
     { "grooveNoVco2FreqLane", grooveNoVco2FreqLane },
+    { "lanePositions", lanePositions },
+    { "lanePositionsFromHostTick", lanePositionsFromHostTick },
+    { "laneLengthParams", laneLengthParams },
+    { "polymeterCutoff", polymeterCutoff },
+    { "shrinkLengthWhilePlaying", shrinkLengthWhilePlaying },
 };
 
 int main (int argc, char* argv[])
