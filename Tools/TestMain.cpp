@@ -2206,6 +2206,77 @@ static void randomRollsResoFree()
         }
 }
 
+// ---- Finding values: snapping, typing, wheel steps ----------------------------
+
+static juce::MouseEvent eventOn (juce::Component& c, float x, float y)
+{
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    const auto now = juce::Time::getCurrentTime();
+    return juce::MouseEvent (src, { x, y }, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                             &c, &c, now, { x, y }, now, 1, false);
+}
+
+static void freqKnobSnapsToSemitones()
+{
+    DFAMSynthAudioProcessor p;
+    Knob k (p.getAPVTS(), "vco1Freq", "FREQ");
+    k.setSnapStep (1.0);
+    juce::ModifierKeys::currentModifiers = juce::ModifierKeys();
+    const double snapped = k.slider.snapValue (11.7, juce::Slider::absoluteDrag);
+    CHECK (std::abs (snapped - 12.0) < 1e-9, "11.7 snaps to %.2f, want 12", snapped);
+    juce::ModifierKeys::currentModifiers = juce::ModifierKeys (juce::ModifierKeys::shiftModifier);
+    const double fine = k.slider.snapValue (11.7, juce::Slider::absoluteDrag);
+    juce::ModifierKeys::currentModifiers = juce::ModifierKeys();
+    CHECK (std::abs (fine - 11.7) < 0.051, "shift: 11.7 became %.2f, want 11.7", fine);
+}
+
+static void knobTypedValue()
+{
+    DFAMSynthAudioProcessor p;
+    Knob f (p.getAPVTS(), "vco1Freq", "FREQ");
+    f.applyTypedValue ("12");
+    CHECK (std::abs (getParam (p, "vco1Freq") - 12.0f) < 1e-4f, "typed 12 -> %g", getParam (p, "vco1Freq"));
+    Knob c (p.getAPVTS(), "filterCutoff", "CUTOFF");
+    c.applyTypedValue ("1.5k");
+    CHECK (std::abs (getParam (p, "filterCutoff") - 1500.0f) < 1.0f, "typed 1.5k -> %g", getParam (p, "filterCutoff"));
+    Knob v (p.getAPVTS(), "vcaDecay", "DECAY");
+    v.applyTypedValue ("250 ms");
+    CHECK (std::abs (getParam (p, "vcaDecay") - 250.0f) < 1.0f, "typed 250 ms -> %g", getParam (p, "vcaDecay"));
+    const float before = getParam (p, "vcaDecay");
+    v.applyTypedValue ("rubbish");
+    CHECK (getParam (p, "vcaDecay") == before, "rubbish changed the value to %g", getParam (p, "vcaDecay"));
+}
+
+static void knobClickValueOpensEditor()
+{
+    DFAMSynthAudioProcessor p;
+    Knob k (p.getAPVTS(), "vco1Freq", "FREQ");
+    k.setSize (70, 90);
+    k.mouseDown (eventOn (k, 35.0f, 50.0f));   // on the dial: no editor
+    CHECK (! k.isEditingValue(), "click on the dial opened the editor");
+    k.mouseDown (eventOn (k, 35.0f, 84.0f));   // on the value text
+    CHECK (k.isEditingValue(), "click on the value did not open the editor");
+}
+
+static void knobWheelSteps()
+{
+    DFAMSynthAudioProcessor p;
+    Knob f (p.getAPVTS(), "vco1Freq", "FREQ");
+    f.setSnapStep (1.0);
+    juce::MouseWheelDetails up {}; up.deltaY = 0.05f;
+    juce::MouseWheelDetails down {}; down.deltaY = -0.3f;
+    f.slider.mouseWheelMove (eventOn (f.slider, 1.0f, 1.0f), up);
+    CHECK (std::abs (getParam (p, "vco1Freq") - 1.0f) < 1e-4f, "wheel up on FREQ: %g, want 1", getParam (p, "vco1Freq"));
+    f.slider.mouseWheelMove (eventOn (f.slider, 1.0f, 1.0f), down);
+    f.slider.mouseWheelMove (eventOn (f.slider, 1.0f, 1.0f), down);
+    CHECK (std::abs (getParam (p, "vco1Freq") + 1.0f) < 1e-4f, "two wheel downs: %g, want -1", getParam (p, "vco1Freq"));
+
+    Knob l (p.getAPVTS(), "vco1Level", "LEVEL");
+    const float lv = normOf (p, "vco1Level");
+    l.slider.mouseWheelMove (eventOn (l.slider, 1.0f, 1.0f), up);
+    CHECK (std::abs (normOf (p, "vco1Level") - (lv + 0.01f)) < 1e-4f, "wheel up on LEVEL: %.4f, want %.4f", normOf (p, "vco1Level"), lv + 0.01f);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -2305,6 +2376,10 @@ static const Test tests[] = {
     { "resoSyncInSynth", resoSyncInSynth },
     { "resoSyncChipCycles", resoSyncChipCycles },
     { "randomRollsResoFree", randomRollsResoFree },
+    { "freqKnobSnapsToSemitones", freqKnobSnapsToSemitones },
+    { "knobTypedValue", knobTypedValue },
+    { "knobClickValueOpensEditor", knobClickValueOpensEditor },
+    { "knobWheelSteps", knobWheelSteps },
 };
 
 int main (int argc, char* argv[])

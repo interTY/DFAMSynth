@@ -10,6 +10,17 @@ using APVTS = juce::AudioProcessorValueTreeState;
 // Double-click resets to default, shift-drag for fine control, wheel works.
 // A knob that a free sequencer lane can modulate accepts a dragged lane
 // ("lane:<0..4>") and shows a ring + moving dot per lane on it.
+// The rotary inside a Knob: optional snapping (e.g. whole semitones; hold shift
+// for fine) and fixed mouse-wheel steps (one snap step, or 1 % of the range).
+class KnobSlider : public juce::Slider
+{
+public:
+    double snapStep = 0.0;   // 0 = no snapping
+
+    double snapValue (double attemptedValue, DragMode) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+};
+
 class Knob : public juce::Component, public juce::DragAndDropTarget
 {
 public:
@@ -26,14 +37,27 @@ public:
     void itemDragExit (const SourceDetails&) override { dropHover = false; repaint(); }
     void itemDropped (const SourceDetails&) override;
 
+    // Snap drags to multiples of step (shift = fine, unsnapped); 0 = off
+    void setSnapStep (double step) { slider.snapStep = step; }
+
+    // Click on the value text: type a value ("12", "1.5k", "250 ms", "40%").
+    // Returns false (and changes nothing) if the text is not a number.
+    bool applyTypedValue (const juce::String& text);
+    bool isEditingValue() const { return valueEditor != nullptr; }
+    void mouseDown (const juce::MouseEvent&) override;
+
     // Lane target index of this knob's parameter (LaneTargets), 0 if not a target
     int getLaneTargetIndex() const { return laneTargetIndex; }
     // Per free lane: effective normalised value if the lane modulates this knob, else < 0
     void setLaneMarks (const std::array<float, 5>& marks);
 
-    juce::Slider slider;
+    KnobSlider slider;
 
 private:
+    void showValueEditor();
+    void closeValueEditor (bool apply);
+
+    std::unique_ptr<juce::TextEditor> valueEditor;
     APVTS& state;
     juce::String paramID, legendText;
     std::unique_ptr<APVTS::SliderAttachment> attachment;

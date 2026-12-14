@@ -20,7 +20,7 @@ Knob::Knob (APVTS& s, const juce::String& id, const juce::String& legend)
     if (auto* p = state.getParameter (paramID))
     {
         slider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
-        slider.setTooltip (p->getName (64) + "  -  double-click to reset, shift-drag for fine"
+        slider.setTooltip (p->getName (64) + "  -  double-click to reset, shift-drag for fine, click the value to type it"
                            + juce::String (laneTargetIndex > 0 ? ". Drop a sequencer lane here to modulate it." : ""));
     }
 
@@ -34,9 +34,96 @@ void Knob::resized()
 {
     auto r = getLocalBounds();
     r.removeFromTop (15);
-    r.removeFromBottom (15);
+    auto valueArea = r.removeFromBottom (15);
     const int side = juce::jmin (r.getWidth(), r.getHeight());
     slider.setBounds (r.withSizeKeepingCentre (side, side));
+    if (valueEditor != nullptr)
+        valueEditor->setBounds (valueArea.withSizeKeepingCentre (juce::jmin (valueArea.getWidth(), 70), 17));
+}
+
+//==============================================================================
+double KnobSlider::snapValue (double attemptedValue, DragMode)
+{
+    if (snapStep <= 0.0 || juce::ModifierKeys::currentModifiers.isShiftDown())
+        return attemptedValue;
+    return juce::jlimit (getMinimum(), getMaximum(), std::round (attemptedValue / snapStep) * snapStep);
+}
+
+void KnobSlider::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    const float delta = std::abs (wheel.deltaX) > std::abs (wheel.deltaY) ? -wheel.deltaX : wheel.deltaY;
+    if (! isEnabled() || wheel.isInertial || delta == 0.0f)
+        return;
+    const double dir = (wheel.isReversed ? -1.0 : 1.0) * (delta > 0.0f ? 1.0 : -1.0);
+    const bool fine = e.mods.isShiftDown() || juce::ModifierKeys::currentModifiers.isShiftDown();
+
+    double v;
+    if (snapStep > 0.0)
+    {
+        const double step = fine ? snapStep * 0.1 : snapStep;
+        v = std::round (getValue() / step) * step + dir * step;   // land on the grid
+    }
+    else
+    {
+        const double prop = valueToProportionOfLength (getValue()) + dir * (fine ? 0.001 : 0.01);
+        v = proportionOfLengthToValue (juce::jlimit (0.0, 1.0, prop));
+    }
+    setValue (juce::jlimit (getMinimum(), getMaximum(), v), juce::sendNotificationSync);
+}
+
+//==============================================================================
+bool Knob::applyTypedValue (const juce::String& text)
+{
+    const auto t = text.trim();
+    if (! t.containsAnyOf ("0123456789"))
+        return false;
+    const double v = slider.getValueFromText (t);
+    if (! std::isfinite (v))
+        return false;
+    slider.setValue (juce::jlimit (slider.getMinimum(), slider.getMaximum(), v), juce::sendNotificationSync);
+    return true;
+}
+
+void Knob::mouseDown (const juce::MouseEvent& e)
+{
+    // only clicks on the value text below the dial (the slider reports to us too)
+    if (e.eventComponent == this && e.y >= getHeight() - 15 && slider.isEnabled())
+        showValueEditor();
+}
+
+void Knob::showValueEditor()
+{
+    if (valueEditor != nullptr) return;
+    valueEditor = std::make_unique<juce::TextEditor>();
+    auto& ed = *valueEditor;
+    ed.setJustification (juce::Justification::centred);
+    ed.setFont (Theme::font (11.5f, true));
+    ed.setColour (juce::TextEditor::backgroundColourId, Theme::panelHi);
+    ed.setColour (juce::TextEditor::textColourId, Theme::text);
+    ed.setColour (juce::TextEditor::outlineColourId, Theme::accent);
+    ed.setColour (juce::TextEditor::focusedOutlineColourId, Theme::accent);
+    ed.setText (slider.getTextFromValue (slider.getValue()), false);
+    ed.onReturnKey = [this] { closeValueEditor (true); };
+    ed.onEscapeKey = [this] { closeValueEditor (false); };
+    ed.onFocusLost = [this] { closeValueEditor (true); };
+    addAndMakeVisible (ed);
+    resized();
+    ed.selectAll();
+    ed.grabKeyboardFocus();
+}
+
+void Knob::closeValueEditor (bool apply)
+{
+    if (valueEditor == nullptr) return;
+    const auto text = valueEditor->getText();
+    // delete after the TextEditor's own callback has returned
+    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Knob> (this), text, apply]
+    {
+        if (safe == nullptr || safe->valueEditor == nullptr) return;
+        if (apply) safe->applyTypedValue (text);
+        safe->valueEditor.reset();
+        safe->repaint();
+    });
 }
 
 void Knob::paint (juce::Graphics& g)

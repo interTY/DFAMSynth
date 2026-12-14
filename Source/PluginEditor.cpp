@@ -292,6 +292,7 @@ private:
     std::vector<Knob*> allKnobs;
     // WAVE knobs name the position within their VCO's bank ("A>E", "REED" ...)
     std::array<Knob*, 2> waveKnob {};
+    std::array<Knob*, 2> freqKnob {};
     // Resonator SYNC OSC: TUNE steps aside and shows the synced base pitch (TRACK stays live)
     CycleChip* resoSyncChip = nullptr;
     Knob* resoTuneKnob = nullptr;
@@ -436,9 +437,9 @@ private:
             { "PITCH EG", { { knob ("vcoDecay", "DECAY"), 1 }, { knob ("vco1EgAmt", "VCO 1 AMT"), 1 },
                             { knob ("vco2EgAmt", "VCO 2 AMT"), 1 },
                             { make<SegmentedControl> (state, "seqPitchMod", juce::StringArray { "1 + 2", "OFF", "2" }, "SEQ PITCH", true), 1.25f } } },
-            { "VCO 1", { { knob ("vco1Freq", "FREQ"), 1 }, { waveKnob[0] = knob ("vco1Wave", "WAVE"), 1 }, { knob ("vco1Level", "LEVEL"), 1 },
+            { "VCO 1", { { freqKnob[0] = knob ("vco1Freq", "FREQ"), 1 }, { waveKnob[0] = knob ("vco1Wave", "WAVE"), 1 }, { knob ("vco1Level", "LEVEL"), 1 },
                          { make<LegendCombo> (state, "vco1Bank", "BANK"), 1.25f } } },
-            { "VCO 2", { { knob ("vco2Freq", "FREQ"), 1 }, { waveKnob[1] = knob ("vco2Wave", "WAVE"), 1 }, { knob ("vco2Level", "LEVEL"), 1 },
+            { "VCO 2", { { freqKnob[1] = knob ("vco2Freq", "FREQ"), 1 }, { waveKnob[1] = knob ("vco2Wave", "WAVE"), 1 }, { knob ("vco2Level", "LEVEL"), 1 },
                          { make<LegendCombo> (state, "vco2Bank", "BANK"), 1.25f } } },
             { "FM / SYNC", { { knob ("fmAmount", "1-2 FM"), 1 }, { make<ToggleChip> (state, "hardSync", "SYNC"), 1.25f } } },
             { "MIXER", { { knob ("subLevel", "SUB"), 1 }, { knob ("noiseLevel", "NOISE"), 1 } } },
@@ -485,6 +486,10 @@ private:
                              { knob ("resoDecay", "DECAY"), 1 }, { knob ("resoTone", "TONE"), 1 },
                              { knob ("resoStructure", "STRUCT"), 1 }, { knob ("resoMix", "MIX"), 1 } } },
         };
+
+        // VCO pitch knobs rast on whole semitones (shift = fine)
+        for (auto* k : freqKnob)
+            if (k != nullptr) k->setSnapStep (1.0);
 
         // SYNC OSC (after the attachment, which sets its own text function)
         if (resoTuneKnob != nullptr)   // synced: show the base pitch it is tuned to
