@@ -11,6 +11,7 @@
 #include "Sequencer/Sequencer.h"
 #include "DSP/LaneGlide.h"
 #include "DSP/DfamReverb.h"
+#include "DSP/Wavefolder.h"
 #include "UI/Widgets.h"
 #include <cmath>
 #include <algorithm>
@@ -1557,6 +1558,110 @@ static void metalResonatorAudible()
     CHECK (metal >= 10 && audible >= (int) (0.8 * metal), "METAL resonator audible (>10 dB at its pitch) on %d of %d snares", audible, metal);
 }
 
+// ---- FOLD + wave banks: Task 1 (wavefolder) ----------------------------------
+
+static std::vector<float> sineWave (double hz, float amp, double seconds)
+{
+    std::vector<float> x ((size_t) (seconds * kFs));
+    for (size_t i = 0; i < x.size(); ++i) x[i] = amp * (float) std::sin (2 * kPi * hz * (double) i / kFs);
+    return x;
+}
+
+static std::vector<float> foldRun (const std::vector<float>& x, float amount)
+{
+    Wavefolder f;
+    f.prepare (kFs);
+    f.setAmount (amount);
+    f.reset();   // jump straight to the amount (no ramp)
+    std::vector<float> y (x.size());
+    for (size_t i = 0; i < x.size(); ++i) y[i] = f.process (x[i]);
+    return std::vector<float> (y.begin() + (long) (0.1 * kFs), y.end());
+}
+
+// Hann-windowed power spectrum (FFT order 15), bin width kFs / 32768
+static std::vector<double> powerSpectrum (const std::vector<float>& x)
+{
+    constexpr int order = 15, n = 1 << order;
+    juce::dsp::FFT fft (order);
+    std::vector<float> buf (2 * n, 0.0f);
+    for (int i = 0; i < n && i < (int) x.size(); ++i)
+        buf[(size_t) i] = x[(size_t) i] * (float) (0.5 - 0.5 * std::cos (2 * kPi * i / (n - 1)));
+    fft.performFrequencyOnlyForwardTransform (buf.data());
+    std::vector<double> p (n / 2);
+    for (int k = 0; k < n / 2; ++k) p[(size_t) k] = (double) buf[(size_t) k] * buf[(size_t) k];
+    return p;
+}
+
+// energy away from multiples of f0 (+-20 Hz) relative to the total, in dB
+static double aliasDb (const std::vector<float>& y, double f0)
+{
+    const auto p = powerSpectrum (y);
+    const double binHz = kFs / 32768.0;
+    double total = 0, alias = 0;
+    for (size_t k = 1; k < p.size(); ++k)
+    {
+        const double f = (double) k * binHz;
+        total += p[k];
+        const double h = std::round (f / f0);
+        if (std::abs (f - h * f0) > 20.0) alias += p[k];
+    }
+    return 10.0 * std::log10 (std::max (alias, 1e-30) / std::max (total, 1e-30));
+}
+
+static void foldZeroIsIdentity()
+{
+    const auto x = sineWave (100.0, 0.8f, 0.5);
+    Wavefolder f; f.prepare (kFs); f.setAmount (0.0f); f.reset();
+    size_t diff = 0;
+    for (float v : x) if (f.process (v) != v) ++diff;
+    CHECK (diff == 0, "fold 0: %zu samples changed", diff);
+}
+
+static void foldAddsHarmonics()
+{
+    const auto x = sineWave (100.0, 0.8f, 1.0);
+    const double b0 = brightness (foldRun (x, 0.0f)), b1 = brightness (foldRun (x, 0.25f)),
+                 b2 = brightness (foldRun (x, 0.5f)), b3 = brightness (foldRun (x, 1.0f));
+    std::printf ("    brightness fold 0/.25/.5/1: %.5f %.5f %.5f %.5f\n", b0, b1, b2, b3);
+    CHECK (b1 < b2 && b2 < b3, "brightness not rising with fold");
+    CHECK (b3 >= 10.0 * b0, "fold 1 only %.1fx brighter than fold 0", b3 / b0);
+}
+
+static void foldLevelSteady()
+{
+    for (float amp : { 0.5f, 1.0f })
+        for (float a : { 0.25f, 0.5f, 1.0f })
+        {
+            const auto x = sineWave (100.0, amp, 1.0);
+            const double in = rms (std::vector<float> (x.begin() + (long) (0.1 * kFs), x.end()));
+            const double d = db (rms (foldRun (x, a)) / in);
+            CHECK (std::abs (d) <= 3.0, "amp %.1f fold %.2f: level %+.1f dB", amp, a, d);
+        }
+}
+
+static void foldLowAliasing()
+{
+    const auto x = sineWave (3100.0, 0.8f, 1.0);   // 48k / 3k is an integer: aliases would land on harmonics
+    const auto y = foldRun (x, 1.0f);
+    std::vector<float> naive (y.size());
+    for (size_t i = 0; i < naive.size(); ++i) naive[i] = 0.8f * Wavefolder::shape (x[i + (size_t) (0.1 * kFs)] / 0.8f, 1.0f);   // folder normalises to the peak (0.8)
+    const double aa = aliasDb (y, 3100.0), nv = aliasDb (naive, 3100.0);
+    std::printf ("    alias: folder %.1f dB, naive %.1f dB\n", aa, nv);
+    CHECK (aa <= nv - 12.0, "folder alias %.1f dB not 12 dB below naive %.1f dB", aa, nv);
+    CHECK (aa <= -20.0, "folder alias %.1f dB above -20 dB", aa);
+}
+
+static void foldConstantInputFinite()
+{
+    Wavefolder f; f.prepare (kFs); f.setAmount (1.0f); f.reset();
+    bool finite = true; float last = 0;
+    for (int i = 0; i < 1000; ++i) { last = f.process (0.0f); finite &= std::isfinite (last); }
+    for (int i = 0; i < 1000; ++i) { last = f.process (0.3f); finite &= std::isfinite (last); }
+    CHECK (finite, "non-finite output on constant input");
+    const float want = 0.3f * Wavefolder::shape (1.0f, 1.0f);   // normalised to its own level
+    CHECK (std::abs (last - want) < 1e-4f, "constant 0.3 -> %f, want %f", last, want);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -1625,6 +1730,11 @@ static const Test tests[] = {
     { "kickNotCutOff", kickNotCutOff },
     { "industrialKeepsDrive", industrialKeepsDrive },
     { "metalResonatorAudible", metalResonatorAudible },
+    { "foldZeroIsIdentity", foldZeroIsIdentity },
+    { "foldAddsHarmonics", foldAddsHarmonics },
+    { "foldLevelSteady", foldLevelSteady },
+    { "foldLowAliasing", foldLowAliasing },
+    { "foldConstantInputFinite", foldConstantInputFinite },
 };
 
 int main (int argc, char* argv[])
