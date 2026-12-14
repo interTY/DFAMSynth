@@ -38,6 +38,7 @@ target_sources(DFAMSynth
         Source/DSP/NoiseGenerator.cpp
         Source/DSP/LadderFilter.cpp
         Source/DSP/Resonator.cpp
+        Source/DSP/DfamReverb.cpp
         Source/Sequencer/Sequencer.cpp
         Source/UI/Widgets.cpp
         Source/Randomizer.cpp
@@ -83,6 +84,7 @@ if(DFAM_BUILD_RENDER_TOOL)
         Source/DSP/NoiseGenerator.cpp
         Source/DSP/LadderFilter.cpp
         Source/DSP/Resonator.cpp
+        Source/DSP/DfamReverb.cpp
         Source/Sequencer/Sequencer.cpp)
     target_include_directories(DFAMRender PRIVATE Source)
     target_compile_definitions(DFAMRender PRIVATE
@@ -110,6 +112,7 @@ if(DFAM_BUILD_TESTS)
         Source/DSP/NoiseGenerator.cpp
         Source/DSP/LadderFilter.cpp
         Source/DSP/Resonator.cpp
+        Source/DSP/DfamReverb.cpp
         Source/Sequencer/Sequencer.cpp)
     target_include_directories(DFAMTests PRIVATE Source)
     target_compile_definitions(DFAMTests PRIVATE

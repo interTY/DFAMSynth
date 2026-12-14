@@ -9,6 +9,7 @@
 #include "Sequencer/Sequencer.h"
 #include "LaneTargets.h"
 #include "DSP/LaneGlide.h"
+#include "DSP/DfamReverb.h"
 
 class DFAMSynthAudioProcessor : public juce::AudioProcessor
 {
@@ -101,8 +102,7 @@ private:
     float delayFilterState = 0.0f;  // Simple one-pole lowpass state
 
     // Reverb
-    juce::Reverb reverb;
-    juce::Reverb::Parameters reverbParams;
+    DfamReverb reverb;   // plate or 80s gate
 
     // Reverb pre-delay buffer
     std::vector<float> reverbPreDelayL;
@@ -231,6 +231,7 @@ private:
     std::atomic<float>* reverbDecayParam = nullptr;
     std::atomic<float>* reverbFilterParam = nullptr;
     std::atomic<float>* reverbMixParam = nullptr;
+    std::atomic<float>* reverbModeParam = nullptr;
 
     // Reverb filter state
     float reverbFilterStateL = 0.0f;

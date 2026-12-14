@@ -286,9 +286,21 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
     w.set ("delayMix", ks ? w.range (0.15f, 0.3f) : (w.chance (0.25f) ? w.range (0.05f, 0.12f) : 0.0f));
     w.set ("delayFeedback", ks ? w.range (0.6f, 0.85f) : w.range (0.15f, 0.35f));
     w.set ("delayFilter", w.range (2500.0f, 7000.0f));
-    w.set ("reverbDecay", w.range (0.15f, industrial ? 0.6f : 0.4f));
-    w.set ("reverbFilter", w.range (3000.0f, 7000.0f));
-    w.set ("reverbMix", w.range (0.04f, industrial ? 0.22f : 0.14f));
+    if (w.chance (0.3f))
+    {
+        // 80s gated reverb: loud, bright, cut off after 130-340 ms
+        w.set ("reverbMode", 1.0f);
+        w.set ("reverbDecay", w.range (0.1f, 0.5f));
+        w.set ("reverbFilter", w.range (5000.0f, 9000.0f));
+        w.set ("reverbMix", w.range (0.18f, 0.32f));
+    }
+    else
+    {
+        w.set ("reverbMode", 0.0f);
+        w.set ("reverbDecay", w.range (0.15f, industrial ? 0.6f : 0.4f));
+        w.set ("reverbFilter", w.range (3000.0f, 7000.0f));
+        w.set ("reverbMix", w.range (0.04f, industrial ? 0.22f : 0.14f));
+    }
 
     // ---- Resonator: about every second beat gets a body (metal, wood, glass,
     // gong, string, tube), tuned to a note over three octaves above 55 Hz
@@ -455,6 +467,7 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     w.set ("delayMix", echo ? w.range (0.14f, 0.24f) : 0.0f);
     w.set ("delayFeedback", w.range (0.3f, 0.45f));
     w.set ("delayFilter", w.range (1800.0f, 4000.0f));
+    w.set ("reverbMode", 0.0f);
     w.set ("reverbDecay", w.range (0.2f, 0.5f));
     w.set ("reverbFilter", w.range (2500.0f, 6000.0f));
     w.set ("reverbMix", w.range (0.0f, 0.1f));

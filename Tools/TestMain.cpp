@@ -9,6 +9,7 @@
 #include "LaneTargets.h"
 #include "Sequencer/Sequencer.h"
 #include "DSP/LaneGlide.h"
+#include "DSP/DfamReverb.h"
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
@@ -1071,6 +1072,141 @@ static void delaySyncClamp()
     CHECK (a > 1.5 && a <= 2.05, "1/2 at 30 BPM: echo at %.4f s, want clamped to ~2 s", a);
 }
 
+// ---- Reverb (PLATE / GATE) -------------------------------------------------
+
+static void runReverb (DfamReverb& r, const std::vector<float>& in, std::vector<float>& L, std::vector<float>& R)
+{
+    L.assign (in.size(), 0.0f);
+    R.assign (in.size(), 0.0f);
+    const int block = 256;
+    for (size_t pos = 0; pos < in.size(); pos += block)
+    {
+        const int n = (int) std::min ((size_t) block, in.size() - pos);
+        r.process (in.data() + pos, in.data() + pos, L.data() + pos, R.data() + pos, n);
+    }
+}
+
+static DfamReverb makeReverb (int mode, float size)
+{
+    DfamReverb r;
+    r.prepare (kFs);
+    r.setMode (mode);
+    r.setSize (size);
+    r.reset();
+    return r;
+}
+
+static void reverbDecayGrowsWithSize()
+{
+    double rt[2];
+    const float sizes[] = { 0.1f, 0.9f };
+    for (int k = 0; k < 2; ++k)
+    {
+        auto r = makeReverb (0, sizes[k]);
+        std::vector<float> in ((size_t) (10 * kFs), 0.0f), L, R;
+        in[0] = 1.0f;
+        runReverb (r, in, L, R);
+        std::vector<float> m (L.size());
+        for (size_t i = 0; i < m.size(); ++i) m[i] = 0.5f * (L[i] + R[i]);
+        rt[k] = measureT60 (m);
+    }
+    CHECK (rt[0] > 0.05 && rt[0] < 1.0, "plate size 0.1: RT60 %.2f s, want < 1", rt[0]);
+    CHECK (rt[1] > 3.0, "plate size 0.9: RT60 %.2f s, want > 3", rt[1]);
+}
+
+static void reverbStereo()
+{
+    auto r = makeReverb (0, 0.6f);
+    std::vector<float> in ((size_t) (2 * kFs), 0.0f), L, R;
+    in[0] = 1.0f;
+    runReverb (r, in, L, R);
+    double lr = 0, ll = 0, rr = 0;
+    for (size_t i = (size_t) (0.05 * kFs); i < L.size(); ++i) { lr += (double) L[i] * R[i]; ll += (double) L[i] * L[i]; rr += (double) R[i] * R[i]; }
+    const double corr = lr / std::sqrt (ll * rr + 1e-30);
+    CHECK (ll > 1e-6 && rr > 1e-6, "reverb silent");
+    CHECK (std::abs (corr) < 0.5, "tail L/R correlation %.2f, want < 0.5", corr);
+}
+
+static void reverbStableLong()
+{
+    auto r = makeReverb (0, 1.0f);
+    std::mt19937 rng (5);
+    std::uniform_real_distribution<float> u (-1.0f, 1.0f);
+    std::vector<float> in ((size_t) (60 * kFs));
+    for (size_t i = 0; i < in.size(); ++i) in[i] = ((i / (size_t) kFs) % 3 == 0) ? 0.5f * u (rng) : 0.0f;   // 1 s of noise every 3 s
+    std::vector<float> L, R;
+    runReverb (r, in, L, R);
+    float peakL, peakR;
+    const bool ok = allFiniteAndBelow (L, 4.0f, peakL) & allFiniteAndBelow (R, 4.0f, peakR);
+    CHECK (ok, "size 1, 60 s of noise bursts: peaks %g / %g", peakL, peakR);
+}
+
+static double windowRms (const std::vector<float>& y, double t0, double t1)
+{
+    double s = 0; size_t n = 0;
+    for (size_t i = (size_t) (t0 * kFs); i < (size_t) (t1 * kFs) && i < y.size(); ++i, ++n) s += (double) y[i] * y[i];
+    return n ? std::sqrt (s / (double) n) : 0.0;
+}
+
+static void gateCutsTail()
+{
+    const float size = 0.3f;
+    auto r = makeReverb (1, size);
+    const double hold = DfamReverb::gateHoldSeconds (size);
+    std::vector<float> in ((size_t) (2 * kFs), 0.0f), L, R;
+    for (size_t i = 0; i < (size_t) (0.01 * kFs); ++i) in[i] = 0.5f * (float) std::sin (2 * kPi * 200.0 * (double) i / kFs);
+    runReverb (r, in, L, R);
+    const double during = windowRms (L, 0.03, hold - 0.03), after = windowRms (L, hold + 0.05, hold + 0.15);
+    CHECK (during > 1e-4, "gate: no reverb while open (%g)", during);
+    CHECK (db (after / std::max (during, 1e-30)) < -40.0, "gate: tail after close %.1f dB re open, want < -40", db (after / std::max (during, 1e-30)));
+    CHECK (hold > 0.07 && DfamReverb::gateHoldSeconds (1.0f) < 0.65, "gate hold range %.3f..%.3f", DfamReverb::gateHoldSeconds (0.0f), DfamReverb::gateHoldSeconds (1.0f));
+}
+
+static void gateHoldsOnSustain()
+{
+    auto r = makeReverb (1, 0.2f);
+    std::vector<float> in ((size_t) (2 * kFs)), L, R;
+    for (size_t i = 0; i < in.size(); ++i) in[i] = 0.3f * (float) std::sin (2 * kPi * 110.0 * (double) i / kFs);
+    runReverb (r, in, L, R);
+    const double mean = windowRms (L, 0.3, 2.0);
+    double minW = 1e9;
+    for (double t = 0.3; t + 0.05 <= 2.0; t += 0.05) minW = std::min (minW, windowRms (L, t, t + 0.05));
+    CHECK (mean > 1e-4 && minW > 0.3 * mean, "gate on a sustained input: weakest 50 ms window %.4g vs mean %.4g (chatter)", minW, mean);
+}
+
+static void reverbModeParam()
+{
+    DFAMSynthAudioProcessor p;
+    auto* c = dynamic_cast<juce::AudioParameterChoice*> (p.getAPVTS().getParameter ("reverbMode"));
+    CHECK (c != nullptr && c->choices.size() == 2 && c->getIndex() == 0, "reverbMode missing or default not Plate");
+    setParam (p, "reverbMode", 1.0f);
+    setParam (p, "reverbMix", 0.6f);
+    deterministicPatch (p);
+    const auto y = renderProc (p, 2.0);
+    float peak;
+    CHECK (allFiniteAndBelow (y, 1.5f, peak) && rms (y) > 1e-3, "gate reverb in the synth: peak %g rms %g", peak, rms (y));
+}
+
+static void randomReverbModes()
+{
+    int gates = 0, grooveGates = 0;
+    DFAMSynthAudioProcessor p;
+    for (int seed = 1; seed <= 300; ++seed)
+    {
+        juce::Random rng (seed);
+        Randomizer::randomizeBeat (p.getAPVTS(), rng);
+        if (getParam (p, "reverbMode") > 0.5f)
+        {
+            ++gates;
+            CHECK (getParam (p, "reverbMix") >= 0.15f, "seed %d: gate reverb mixed in at only %.2f", seed, getParam (p, "reverbMix"));
+        }
+        Randomizer::randomizeGroove (p.getAPVTS(), rng);
+        if (getParam (p, "reverbMode") > 0.5f) ++grooveGates;
+    }
+    CHECK (gates >= 60 && gates <= 120, "Random Beat chose GATE %d/300 times, want ~30 %%", gates);
+    CHECK (grooveGates == 0, "Random Groove chose GATE %d times", grooveGates);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -1119,6 +1255,13 @@ static const Test tests[] = {
     { "delaySyncTime", delaySyncTime },
     { "delaySyncIgnoresRate", delaySyncIgnoresRate },
     { "delaySyncClamp", delaySyncClamp },
+    { "reverbDecayGrowsWithSize", reverbDecayGrowsWithSize },
+    { "reverbStereo", reverbStereo },
+    { "reverbStableLong", reverbStableLong },
+    { "gateCutsTail", gateCutsTail },
+    { "gateHoldsOnSustain", gateHoldsOnSustain },
+    { "reverbModeParam", reverbModeParam },
+    { "randomReverbModes", randomReverbModes },
 };
 
 int main (int argc, char* argv[])

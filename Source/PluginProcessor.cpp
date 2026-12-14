@@ -78,6 +78,7 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
     reverbDecayParam = apvts.getRawParameterValue("reverbDecay");
     reverbFilterParam = apvts.getRawParameterValue("reverbFilter");
     reverbMixParam = apvts.getRawParameterValue("reverbMix");
+    reverbModeParam = apvts.getRawParameterValue("reverbMode");
 
     // Sequencer swing/direction
     swingParam = apvts.getRawParameterValue("swing");
@@ -331,6 +332,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
         juce::ParameterID("reverbMix", 1), "Reverb Mix",
         juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f, floatAttr(Fmt::Percent)));
 
+    // PLATE: SIZE = decay time. GATE: 80s gated reverb, SIZE = gate time (80-600 ms)
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID("reverbMode", 1), "Reverb Mode", juce::StringArray("Plate", "Gate"), 0));
+
     // ===== RING MODULATOR =====
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("ringModFreq", 1), "Ring Mod Freq",
@@ -545,8 +550,7 @@ void DFAMSynthAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlo
     delayFilterState = 0.0f;
 
     // Initialize reverb
-    reverb.setSampleRate(sampleRate);
-    reverb.reset();
+    reverb.prepare(sampleRate);
 
     // Initialize reverb pre-delay buffer (max 100ms)
     reverbPreDelaySize = static_cast<int>(sampleRate * 0.1);
@@ -878,12 +882,8 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
     // Update reverb parameters
     // Improved reverb settings for warmer sound
-    reverbParams.roomSize = 0.2f + reverbDecay * 0.5f;  // 0.2 to 0.7 range (less extreme)
-    reverbParams.damping = 0.7f + reverbDecay * 0.25f;  // 0.7 to 0.95 - warmer, less metallic
-    reverbParams.wetLevel = 1.0f;
-    reverbParams.dryLevel = 0.0f;
-    reverbParams.width = 0.6f + reverbDecay * 0.3f;     // Tighter stereo image
-    reverb.setParameters(reverbParams);
+    reverb.setMode(juce::roundToInt(reverbModeParam->load()));
+    reverb.setSize(reverbDecay);
 
     // Update sequencer step parameters (with scale quantization)
     for (int k = 0; k < 3; ++k)
@@ -1006,10 +1006,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         if (groups & kDerivReverb)
         {
             reverbFilterCoeff = std::exp(-2.0f * juce::MathConstants<float>::pi * reverbFilterCutoff / static_cast<float>(currentSampleRate));
-            reverbParams.roomSize = 0.2f + reverbDecay * 0.5f;
-            reverbParams.damping = 0.7f + reverbDecay * 0.25f;
-            reverbParams.width = 0.6f + reverbDecay * 0.3f;
-            reverb.setParameters(reverbParams);
+            reverb.setSize(reverbDecay);
         }
         if (groups & kDerivLfo)
             lfoPhaseInc = lfoSync ? (lfoRate * (tempo / 60.0f)) / currentSampleRate : lfoRate / currentSampleRate;
@@ -1518,7 +1515,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 reverbPreDelayWritePos = (reverbPreDelayWritePos + 1) % reverbPreDelaySize;
             }
 
-            reverb.processStereo(wetLeft, wetRight, n);
+            reverb.process(wetLeft, wetRight, wetLeft, wetRight, n);
 
             for (int i = 0; i < n; ++i)
             {

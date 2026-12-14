@@ -419,7 +419,8 @@ private:
                          { knob ("delayFilter", "TONE"), 1 }, { knob ("delayMix", "MIX"), 1 },
                          { make<ToggleChip> (state, "delaySync", "SYNC", Theme::cool), 1 } } },
             { "RING MOD", { { knob ("ringModFreq", "FREQ"), 1 }, { knob ("ringModMix", "MIX"), 1 } } },
-            { "REVERB", { { knob ("reverbDecay", "SIZE"), 1 }, { knob ("reverbFilter", "TONE"), 1 }, { knob ("reverbMix", "MIX"), 1 } } },
+            { "REVERB", { { make<SegmentedControl> (state, "reverbMode", juce::StringArray { "PLATE", "GATE" }, "MODE", true), 0.9f },
+                          { knob ("reverbDecay", "SIZE"), 1 }, { knob ("reverbFilter", "TONE"), 1 }, { knob ("reverbMix", "MIX"), 1 } } },
             { "LFO", { { knob ("lfoRate", "RATE"), 1 }, { lfoWave, 1.3f }, { make<ToggleChip> (state, "lfoSync", "SYNC", Theme::cool), 1 } } },
         };
 
