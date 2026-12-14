@@ -37,6 +37,7 @@ target_sources(DFAMSynth
         Source/DSP/Envelope.cpp
         Source/DSP/NoiseGenerator.cpp
         Source/DSP/LadderFilter.cpp
+        Source/DSP/Resonator.cpp
         Source/Sequencer/Sequencer.cpp
         Source/UI/Widgets.cpp
         Source/Randomizer.cpp
@@ -81,6 +82,7 @@ if(DFAM_BUILD_RENDER_TOOL)
         Source/DSP/Envelope.cpp
         Source/DSP/NoiseGenerator.cpp
         Source/DSP/LadderFilter.cpp
+        Source/DSP/Resonator.cpp
         Source/Sequencer/Sequencer.cpp)
     target_include_directories(DFAMRender PRIVATE Source)
     target_compile_definitions(DFAMRender PRIVATE
@@ -88,6 +90,33 @@ if(DFAM_BUILD_RENDER_TOOL)
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_STANDALONE_APPLICATION=0)
     target_link_libraries(DFAMRender PRIVATE
+        juce::juce_audio_utils juce::juce_dsp
+        PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+endif()
+
+# DFAMTests: unit and processor-level tests (exit code = failures).
+option(DFAM_BUILD_TESTS "Build the DFAMTests test runner" ON)
+if(DFAM_BUILD_TESTS)
+    juce_add_console_app(DFAMTests PRODUCT_NAME "DFAMTests")
+    juce_generate_juce_header(DFAMTests)
+    target_sources(DFAMTests PRIVATE
+        Tools/TestMain.cpp
+        Source/PluginProcessor.cpp
+        Source/PluginEditor.cpp
+        Source/UI/Widgets.cpp
+        Source/Randomizer.cpp
+        Source/DSP/Oscillator.cpp
+        Source/DSP/Envelope.cpp
+        Source/DSP/NoiseGenerator.cpp
+        Source/DSP/LadderFilter.cpp
+        Source/DSP/Resonator.cpp
+        Source/Sequencer/Sequencer.cpp)
+    target_include_directories(DFAMTests PRIVATE Source)
+    target_compile_definitions(DFAMTests PRIVATE
+        JucePlugin_Name="DFAM Synth"
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+        JUCE_STANDALONE_APPLICATION=0)
+    target_link_libraries(DFAMTests PRIVATE
         juce::juce_audio_utils juce::juce_dsp
         PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 endif()

@@ -1,0 +1,228 @@
+// DFAMTests: unit and processor-level tests. Exit code = number of failures.
+//   DFAMTests [filter]   runs tests whose name contains filter
+
+#include <JuceHeader.h>
+#include "DSP/Resonator.h"
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <random>
+#include <vector>
+
+static int failures = 0;
+static bool currentOk = true;
+
+#define CHECK(cond, ...)                                                    \
+    do {                                                                    \
+        if (! (cond)) {                                                     \
+            ++failures; currentOk = false;                                  \
+            std::printf ("    FAIL %s:%d: ", __FILE__, __LINE__);           \
+            std::printf (__VA_ARGS__); std::printf ("\n");                  \
+        }                                                                   \
+    } while (0)
+
+static constexpr double kFs = 48000.0;
+static constexpr double kPi = 3.14159265358979323846;
+using RM = Resonator::Model;
+static const char* modelName (RM m)
+{
+    static const char* n[] = { "Metal", "Wood", "Glass", "Gong", "String", "Tube" };
+    return n[(int) m];
+}
+
+// ---- helpers ---------------------------------------------------------------
+
+static std::vector<float> run (Resonator& r, int n, const std::function<float (int)>& in)
+{
+    std::vector<float> y ((size_t) n);
+    for (int i = 0; i < n; ++i) y[(size_t) i] = r.process (in (i));
+    return y;
+}
+
+static std::vector<float> impulse (Resonator& r, int n)
+{
+    return run (r, n, [] (int i) { return i == 0 ? 1.0f : 0.0f; });
+}
+
+static Resonator make (RM m, float hz, float decay = 1.5f, float tone = 0.6f, float structure = 0.5f)
+{
+    Resonator r;
+    r.prepare (kFs);
+    r.setModel (m);
+    r.setFrequency (hz);
+    r.setDecay (decay);
+    r.setTone (tone);
+    r.setStructure (structure);
+    r.reset();
+    return r;
+}
+
+// Hann-windowed DFT magnitude of x at frequency f
+static double magAt (const std::vector<float>& x, double f)
+{
+    const size_t n = x.size();
+    double re = 0, im = 0;
+    const double w = 2 * kPi * f / kFs;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double win = 0.5 - 0.5 * std::cos (2 * kPi * (double) i / (double) (n - 1));
+        re += win * x[i] * std::cos (w * (double) i);
+        im -= win * x[i] * std::sin (w * (double) i);
+    }
+    return std::sqrt (re * re + im * im);
+}
+
+// frequency of the strongest component in [lo, hi], refined to ~0.05 %
+static double peakIn (const std::vector<float>& x, double lo, double hi)
+{
+    double best = 0, bestF = lo;
+    const double step = (hi - lo) / 400.0;
+    for (double f = lo; f <= hi; f += step)
+        if (const double m = magAt (x, f); m > best) { best = m; bestF = f; }
+    const double fine = step / 20.0;
+    for (double f = bestF - step; f <= bestF + step; f += fine)
+        if (const double m = magAt (x, f); m > best) { best = m; bestF = f; }
+    return bestF;
+}
+
+static double db (double ratio) { return 20.0 * std::log10 (std::max (ratio, 1e-30)); }
+
+static bool allFiniteAndBelow (const std::vector<float>& y, float limit, float& peak)
+{
+    peak = 0;
+    for (float v : y)
+    {
+        if (! std::isfinite (v)) { peak = INFINITY; return false; }
+        peak = std::max (peak, std::abs (v));
+    }
+    return peak < limit;
+}
+
+// ---- Task 1: modal models --------------------------------------------------
+
+static const RM modalModels[] = { RM::Metal, RM::Wood, RM::Glass, RM::Gong };
+
+static void modalFundamental()
+{
+    for (RM m : modalModels)
+        for (float f : { 110.0f, 440.0f, 1760.0f })
+        {
+            auto r = make (m, f);
+            const auto y = impulse (r, (int) kFs);
+            const double p = peakIn (y, 0.5 * f, 1.5 * f);
+            CHECK (std::abs (p / f - 1.0) < 0.01, "%s %.0f Hz: peak at %.1f Hz", modelName (m), f, p);
+        }
+}
+
+// T60 from the slope of the short-time RMS envelope between -10 and -40 dB
+static double measureT60 (const std::vector<float>& y)
+{
+    const int win = 480;
+    std::vector<double> env;
+    for (size_t i = 0; i + (size_t) win <= y.size(); i += (size_t) win)
+    {
+        double s = 0;
+        for (int k = 0; k < win; ++k) s += (double) y[i + (size_t) k] * y[i + (size_t) k];
+        env.push_back (db (std::sqrt (s / win)));
+    }
+    const size_t start = 5; // skip the first 50 ms (upper modes)
+    const double ref = env[start];
+    double t10 = -1, t40 = -1;
+    for (size_t i = start; i < env.size(); ++i)
+    {
+        if (t10 < 0 && env[i] <= ref - 10) t10 = (double) i * win / kFs;
+        if (t40 < 0 && env[i] <= ref - 40) { t40 = (double) i * win / kFs; break; }
+    }
+    if (t10 < 0 || t40 < 0) return -1;
+    return (t40 - t10) * 2.0;
+}
+
+static void modalDecayT60()
+{
+    auto r = make (RM::Metal, 440.0f, 1.0f);
+    const auto y = impulse (r, (int) (3 * kFs));
+    const double t60 = measureT60 (y);
+    CHECK (t60 > 0.8 && t60 < 1.2, "Metal decay 1.0 s: measured T60 %.3f s", t60);
+}
+
+static void structureHarmonic()
+{
+    const float f = 220.0f;
+    auto r = make (RM::Metal, f, 1.5f, 0.6f, 0.0f);
+    const auto y = impulse (r, (int) kFs);
+    const double p = peakIn (y, 2.5 * f, 3.5 * f);
+    CHECK (std::abs (p / (3.0 * f) - 1.0) < 0.01, "Metal structure 0: 2nd mode at %.1f Hz, want %.1f", p, 3.0 * f);
+}
+
+static void stabilitySweep (RM m)
+{
+    std::mt19937 rng (1);
+    std::uniform_real_distribution<float> uni (-1.0f, 1.0f);
+    for (float f : { 20.0f, 1000.0f, (float) (0.45 * kFs), 30000.0f })
+        for (float d : { 0.05f, 8.0f })
+            for (float t : { 0.0f, 1.0f })
+                for (float s : { 0.0f, 1.0f })
+                {
+                    auto r = make (m, f, d, t, s);
+                    const auto y = run (r, (int) (3 * kFs), [&] (int) { return uni (rng); });
+                    float peak;
+                    CHECK (allFiniteAndBelow (y, 8.0f, peak), "%s f=%.0f d=%.2f t=%.0f s=%.0f: peak %g",
+                           modelName (m), f, d, t, s, peak);
+                }
+    // frequency changed every sample
+    auto r = make (m, 440.0f, 8.0f, 1.0f, 1.0f);
+    std::uniform_real_distribution<float> fr (20.0f, 20000.0f);
+    const auto y = run (r, (int) (3 * kFs), [&] (int) { r.setFrequency (fr (rng)); return uni (rng); });
+    float peak;
+    CHECK (allFiniteAndBelow (y, 8.0f, peak), "%s per-sample frequency changes: peak %g", modelName (m), peak);
+}
+
+static void stabilityModal()
+{
+    for (RM m : modalModels) stabilitySweep (m);
+}
+
+// Track pushes the fundamental to 2000 Hz * 4 = 8 kHz: Glass modes above
+// 0.45 fs must be muted, not folded back. Check where they would alias to.
+static void trackClamp()
+{
+    const float f = 2000.0f * 4.0f;
+    auto r = make (RM::Glass, f);
+    const auto y = impulse (r, (int) kFs);
+    const double fund = magAt (y, f);
+    for (double ratio : { 4.25, 6.63, 9.38 })
+    {
+        double a = std::fmod (ratio * f, kFs);
+        if (a > kFs / 2) a = kFs - a;
+        const double rel = db (magAt (y, a) / fund);
+        CHECK (rel < -60.0, "Glass at 8 kHz: mode %.2f would alias to %.0f Hz, level %.1f dB", ratio, a, rel);
+    }
+    float peak;
+    CHECK (allFiniteAndBelow (y, 8.0f, peak), "Glass at 8 kHz: peak %g", peak);
+}
+
+// ---- runner ----------------------------------------------------------------
+
+struct Test { const char* name; void (*fn)(); };
+static const Test tests[] = {
+    { "modalFundamental", modalFundamental },
+    { "modalDecayT60", modalDecayT60 },
+    { "structureHarmonic", structureHarmonic },
+    { "stabilityModal", stabilityModal },
+    { "trackClamp", trackClamp },
+};
+
+int main (int argc, char* argv[])
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    const juce::String filter = argc > 1 ? juce::String (argv[1]) : juce::String();
+    for (auto& t : tests)
+    {
+        if (filter.isNotEmpty() && ! juce::String (t.name).contains (filter)) continue;
+        currentOk = true;
+        t.fn();
+        std::printf ("%s %s\n", currentOk ? "PASS" : "FAIL", t.name);
+    }
+    std::printf (failures == 0 ? "ALL PASSED\n" : "%d FAILURE(S)\n", failures);
+    return failures;
+}
