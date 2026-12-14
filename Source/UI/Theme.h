@@ -177,6 +177,15 @@ public:
         auto r = b.getLocalBounds().toFloat().reduced (0.5f);
         const bool on = b.getToggleState();
         auto onCol = b.findColour (juce::TextButton::buttonOnColourId);
+        if (b.getProperties().contains ("accent"))
+        {
+            // Highlighted action buttons (randomizers): amber outline + tint
+            g.setColour (accent.withAlpha (down ? 0.38f : (over ? 0.26f : 0.14f)));
+            g.fillRoundedRectangle (r, 5.0f);
+            g.setColour (accent.withAlpha (over ? 1.0f : 0.75f));
+            g.drawRoundedRectangle (r, 5.0f, 1.2f);
+            return;
+        }
         auto base = on ? onCol : panelHi;
         if (down) base = base.brighter (0.15f);
         else if (over) base = base.brighter (0.07f);

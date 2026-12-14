@@ -29,6 +29,7 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
     filterResParam = apvts.getRawParameterValue("filterRes");
     vcaEgModeParam = apvts.getRawParameterValue("vcaEgMode");
     vcaLevelParam = apvts.getRawParameterValue("vcaLevel");
+    driveParam = apvts.getRawParameterValue("drive");
 
     filterDecayParam = apvts.getRawParameterValue("filterDecay");
     filterEnvAmtParam = apvts.getRawParameterValue("filterEnvAmt");
@@ -214,6 +215,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("filterRes", 1), "Filter Resonance",
         juce::NormalisableRange<float>(0.0f, 1.0f), 0.2f, floatAttr(Fmt::Percent)));
+
+    // Drive: pushes the mix into the ladder's saturating input, plus a post-filter
+    // saturation stage. Where the DFAM's grit comes from.
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("drive", 1), "Drive",
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.3f, floatAttr(Fmt::Percent)));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("vcaEgMode", 1), "VCA Attack Fast/Slow", false)); // false=fast, true=slow attack
@@ -402,12 +409,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
 
         params.push_back(std::make_unique<juce::AudioParameterChoice>(
             juce::ParameterID("modSrc" + num, 1), "Mod Slot " + num + " Source",
-            juce::StringArray("OFF", "LFO", "Pitch Env", "Filter Env", "VCA Env", "Velocity", "Random"), 0));
+            juce::StringArray("OFF", "LFO", "Pitch Env", "Filter Env", "VCA Env", "Velocity", "Random", "Seq Pitch"), 0));
 
         params.push_back(std::make_unique<juce::AudioParameterChoice>(
             juce::ParameterID("modDst" + num, 1), "Mod Slot " + num + " Dest",
             // index 11 modulates the VCF EG *amount* (it was mislabelled "VCF Decay")
-            juce::StringArray("OFF", "Flt Cut", "Flt Res", "VCO1 Pitch", "VCO2 Pitch", "Ring Freq", "Pan", "VCO1 Lvl", "VCO2 Lvl", "VCA Decay", "Noise VCF", "VCF EG Amt", "FM Amt"), 0));
+            juce::StringArray("OFF", "Flt Cut", "Flt Res", "VCO1 Pitch", "VCO2 Pitch", "Ring Freq", "Pan", "VCO1 Lvl", "VCO2 Lvl", "VCA Decay", "Noise VCF", "VCF EG Amt", "FM Amt", "Noise Lvl"), 0));
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("modAmt" + num, 1), "Mod Slot " + num + " Amount",
@@ -660,6 +667,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     float filterRes = filterResParam->load();
     bool vcaEgSlow = vcaEgModeParam->load() > 0.5f;
     float vcaLevel = vcaLevelParam->load();
+    float drive = driveParam->load();
 
     float filterDecay = filterDecayParam->load();
     float filterEnvAmt = filterEnvAmtParam->load();
@@ -919,6 +927,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         float noiseVcfModMod = 0.0f;
         float vcfDecayMod = 0.0f;
         float fmAmountMod = 0.0f;
+        float noiseLevelMod = 0.0f;
 
         // Current velocity from sequencer (for velocity mod source)
         float currentVelocity = sequencer.getCurrentVelocity();
@@ -948,6 +957,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 case 4: srcValue = vcaEnvValue; break;        // VCA Env
                 case 5: srcValue = currentVelocity; break;    // Velocity
                 case 6: srcValue = randomModValue; break;     // Random (bipolar)
+                case 7: srcValue = std::log2(sequencer.getCurrentPitchMultiplier()) * 12.0f / 24.0f; break;  // Seq Pitch (-1..+1 over +/-2 oct)
             }
 
             // Apply amount
@@ -968,6 +978,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 case 10: noiseVcfModMod += modValue; break;    // Noise VCF Mod
                 case 11: vcfDecayMod += modValue; break;       // VCF Decay
                 case 12: fmAmountMod += modValue * 0.5f; break; // FM Amount
+                case 13: noiseLevelMod += modValue; break;      // Noise Level
             }
         }
 
@@ -1014,8 +1025,10 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
         // Calculate pitch envelope modulation (in semitones, scaled by amount)
         // Add mod matrix pitch modulation
-        float vco1PitchMod = pitchEnvValue * vco1EgAmt * 24.0f + vco1PitchModMatrix + midiPitchOffset;
-        float vco2PitchMod = pitchEnvValue * vco2EgAmt * 24.0f + vco2PitchModMatrix + midiPitchOffset;
+        // EG amount uses a squared curve up to +/-48 st: fine control for subtle
+        // pitch drops, deep sweeps for kicks and zaps
+        float vco1PitchMod = pitchEnvValue * vco1EgAmt * std::abs(vco1EgAmt) * 48.0f + vco1PitchModMatrix + midiPitchOffset;
+        float vco2PitchMod = pitchEnvValue * vco2EgAmt * std::abs(vco2EgAmt) * 48.0f + vco2PitchModMatrix + midiPitchOffset;
 
         // Add sequencer pitch to appropriate oscillators
         if (seqPitchMod == 0)  // VCO 1&2
@@ -1056,10 +1069,15 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
         // Apply mod matrix to FM amount
         float modulatedFmAmount = std::clamp(fmAmount + fmAmountMod, 0.0f, 1.0f);
-        float vco2PitchWithFM = vco2PitchMod + (vco1Sample * modulatedFmAmount * 24.0f);
+        // Through-zero linear FM: VCO 2's frequency swings by up to FM_INDEX times
+        // VCO 1's frequency (knob^1.5 curve). Unlike the old exponential FM
+        // (which mostly just detuned VCO 2), this creates strong sidebands, low ones
+        // included, so it stays audible with the filter down.
+        const double fmIndex = std::pow(static_cast<double>(modulatedFmAmount), 1.5) * FM_INDEX;
+        const double fmIncrement = vco1Sample * fmIndex * vco1.getCurrentIncrement();
         // Sync reset lands at VCO 1's exact sub-sample wrap point (band-limited)
         float syncTau = hardSync ? vco1.getLastWrapTau() : -1.0f;
-        float vco2Sample = vco2.processWithPitchMod(vco2PitchWithFM, syncTau);
+        float vco2Sample = vco2.processWithPitchMod(vco2PitchMod, syncTau, fmIncrement);
 
         // Generate sub oscillator (follows VCO1 pitch modulation, 1 octave below)
         float subSample = 0.0f;
@@ -1076,7 +1094,8 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         float vco2LevelModulated = std::clamp(vco2Level + vco2LevelMod, 0.0f, 1.0f);
 
         // Mix all oscillators
-        float mixed = vco1Sample * vco1LevelModulated + vco2Sample * vco2LevelModulated + noiseSample * noiseLevel;
+        const float noiseLevelModulated = std::clamp(noiseLevel + noiseLevelMod, 0.0f, 1.0f);
+        float mixed = vco1Sample * vco1LevelModulated + vco2Sample * vco2LevelModulated + noiseSample * noiseLevelModulated;
         mixed += subSample * subLevel;
 
         // Calculate filter cutoff modulation
@@ -1100,7 +1119,13 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
         filter.setCutoff(modulatedCutoff);
         filter.setResonance(modulatedRes);
-        float filtered = filter.process(mixed);
+        // Drive: hit the ladder's tanh input harder, then saturate the output
+        float filtered = filter.process(mixed * (1.0f + drive * drive * 6.0f));
+        if (drive > 0.0f)
+        {
+            const float postGain = 1.0f + drive * 2.5f;
+            filtered = std::tanh(filtered * postGain) / (1.0f + drive * 0.15f);  // keep it about as loud: more drive reads as more aggressive, not quieter
+        }
 
         // Apply VCA envelope (in drone mode, keep VCA open)
         // VCA Decay mod affects the envelope curve (positive = longer sustain, negative = faster decay)

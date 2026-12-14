@@ -23,7 +23,12 @@ public:
     // Render one sample with pitch modulation (semitones).
     // syncTau: if >= 0, the oscillator is hard-synced (phase reset) at that
     // fraction of this sample interval (from the master's getLastWrapTau()).
-    float processWithPitchMod(float pitchModSemitones, float syncTau = -1.0f);
+    // fmIncrement: linear through-zero FM, added to the phase increment
+    // (cycles per sample; may push the oscillator to run backwards).
+    float processWithPitchMod(float pitchModSemitones, float syncTau = -1.0f, double fmIncrement = 0.0);
+
+    // Phase increment (cycles/sample) used for the last sample
+    double getCurrentIncrement() const { return currentInc; }
 
     // Fraction (0..1) of the last sample interval at which the phase wrapped,
     // or -1 if it didn't wrap. Feed this to a slave's processWithPitchMod.

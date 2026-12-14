@@ -176,7 +176,7 @@ float Oscillator::chaos(double p) const
 {
     // Pick mip levels so the highest harmonic stays below Nyquist
     // (one level of headroom), crossfading between neighbours for sweeps.
-    const double lvl = std::log2(std::max(currentInc, 1.0e-6) * 2048.0) + 1.0;
+    const double lvl = std::log2(std::max(std::abs(currentInc), 1.0e-6) * 2048.0) + 1.0;
     const double clamped = std::clamp(lvl, 0.0, (double) (ChaosTables::levels - 1));
     const int l0 = static_cast<int>(clamped);
     const int l1 = std::min(l0 + 1, ChaosTables::levels - 1);
@@ -197,28 +197,52 @@ void Oscillator::addDiscontinuity(float& out, float tau, float h, float m)
 
 void Oscillator::naturalEvents(float& out, double p, double dp, float tau0, double inc)
 {
+    const double speed = std::abs(inc);
     // Triangle slope is +4/-4 per cycle: corners change slope by 8 per cycle
-    const float corner = 8.0f * static_cast<float>(inc) * wTri;  // per-sample slope change
+    const float corner = 8.0f * static_cast<float>(speed) * wTri;  // per-sample slope change
 
-    // Mid-cycle: square falls (-2), triangle peaks (slope -8)
-    if (p < 0.5 && p + dp >= 0.5)
+    if (dp >= 0.0)
     {
-        const float tau = tau0 + static_cast<float>((0.5 - p) / inc);
-        addDiscontinuity(out, tau, -2.0f * wSquare, -corner);
+        // Mid-cycle: square falls (-2), triangle peaks (slope -8)
+        if (p < 0.5 && p + dp >= 0.5)
+        {
+            const float tau = tau0 + static_cast<float>((0.5 - p) / speed);
+            addDiscontinuity(out, tau, -2.0f * wSquare, -corner);
+        }
+        // Wrap: square rises (+2), triangle trough (slope +8)
+        // (chaos tables are already band-limited)
+        if (p + dp >= 1.0)
+        {
+            const float tau = tau0 + static_cast<float>((1.0 - p) / speed);
+            addDiscontinuity(out, tau, 2.0f * wSquare, corner);
+            lastWrapTau = tau;
+        }
     }
-    // Wrap: square rises (+2), triangle trough (slope +8), chaos saw jumps
-    if (p + dp >= 1.0)
+    else
     {
-        const float tau = tau0 + static_cast<float>((1.0 - p) / inc);
-        addDiscontinuity(out, tau, 2.0f * wSquare, corner);  // chaos tables are already band-limited
-        lastWrapTau = tau;
+        // Running backwards (through-zero FM): same corners, mirrored steps
+        if (p >= 0.5 && p + dp < 0.5)
+        {
+            const float tau = tau0 + static_cast<float>((p - 0.5) / speed);
+            addDiscontinuity(out, tau, 2.0f * wSquare, -corner);
+        }
+        if (p + dp < 0.0)
+        {
+            const float tau = tau0 + static_cast<float>(p / speed);
+            addDiscontinuity(out, tau, -2.0f * wSquare, corner);
+            lastWrapTau = tau;
+        }
     }
 }
 
-float Oscillator::processWithPitchMod(float pitchModSemitones, float syncTau)
+float Oscillator::processWithPitchMod(float pitchModSemitones, float syncTau, double fmIncrement)
 {
+    // Exponential pitch (envelopes, sequencer, MIDI) plus linear, through-zero FM
     double inc = phaseIncrement * std::pow(2.0, pitchModSemitones / 12.0);
-    inc = std::clamp(inc, 1.0e-7, 0.45);  // stay well below Nyquist
+    inc = std::min(inc, 0.45);
+    inc = std::clamp(inc + fmIncrement, -0.45, 0.45);  // may run backwards
+    if (std::abs(inc) < 1.0e-9)
+        inc = 1.0e-9;
     currentInc = inc;
 
     float out = shapeAt(phase) + carry;
@@ -232,6 +256,7 @@ float Oscillator::processWithPitchMod(float pitchModSemitones, float syncTau)
         naturalEvents(out, phase, before, 0.0f, inc);
         double p = phase + before;
         if (p >= 1.0) p -= 1.0;
+        if (p < 0.0)  p += 1.0;
 
         const float jump = shapeAt(0.0) - shapeAt(p);
         addDiscontinuity(out, syncTau, jump, 0.0f);
@@ -247,8 +272,8 @@ float Oscillator::processWithPitchMod(float pitchModSemitones, float syncTau)
         phase += inc;
     }
 
-    while (phase >= 1.0)
-        phase -= 1.0;
+    while (phase >= 1.0) phase -= 1.0;
+    while (phase < 0.0)  phase += 1.0;
 
     return out;
 }

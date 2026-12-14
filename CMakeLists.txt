@@ -39,6 +39,7 @@ target_sources(DFAMSynth
         Source/DSP/LadderFilter.cpp
         Source/Sequencer/Sequencer.cpp
         Source/UI/Widgets.cpp
+        Source/Randomizer.cpp
 )
 
 target_include_directories(DFAMSynth
@@ -62,3 +63,31 @@ target_link_libraries(DFAMSynth
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
+
+# ---------------------------------------------------------------------------
+# DFAMRender: offline renderer (real processor -> WAV) for measuring and
+# auditioning sound changes. Not part of the plugin.
+option(DFAM_BUILD_RENDER_TOOL "Build the DFAMRender offline renderer" ON)
+if(DFAM_BUILD_RENDER_TOOL)
+    juce_add_console_app(DFAMRender PRODUCT_NAME "DFAMRender")
+    juce_generate_juce_header(DFAMRender)
+    target_sources(DFAMRender PRIVATE
+        Tools/RenderMain.cpp
+        Source/PluginProcessor.cpp
+        Source/PluginEditor.cpp
+        Source/UI/Widgets.cpp
+        Source/Randomizer.cpp
+        Source/DSP/Oscillator.cpp
+        Source/DSP/Envelope.cpp
+        Source/DSP/NoiseGenerator.cpp
+        Source/DSP/LadderFilter.cpp
+        Source/Sequencer/Sequencer.cpp)
+    target_include_directories(DFAMRender PRIVATE Source)
+    target_compile_definitions(DFAMRender PRIVATE
+        JucePlugin_Name="DFAM Synth"
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+        JUCE_STANDALONE_APPLICATION=0)
+    target_link_libraries(DFAMRender PRIVATE
+        juce::juce_audio_utils juce::juce_dsp
+        PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+endif()

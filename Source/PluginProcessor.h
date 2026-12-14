@@ -154,6 +154,8 @@ private:
     std::atomic<float>* filterResParam = nullptr;
     std::atomic<float>* vcaEgModeParam = nullptr;    // 0=fast, 1=slow
     std::atomic<float>* vcaLevelParam = nullptr;
+    std::atomic<float>* driveParam = nullptr;
+    static constexpr double FM_INDEX = 12.0;  // max through-zero FM index
 
     std::atomic<float>* filterDecayParam = nullptr;
     std::atomic<float>* filterEnvAmtParam = nullptr; // bipolar

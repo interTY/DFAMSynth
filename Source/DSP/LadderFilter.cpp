@@ -73,7 +73,9 @@ float LadderFilter::process(float input)
         return x - 4.0f * stageOut[0] + 6.0f * stageOut[1] - 4.0f * stageOut[2] + stageOut[3];
     }
 
-    return lpOutput;
+    // Compensate the ladder's passband loss at high resonance (classic Moog
+    // 'bass suck'), so resonance adds bite instead of thinning the sound
+    return lpOutput * (1.0f + k * 0.5f);
 }
 
 void LadderFilter::updateCoefficients()

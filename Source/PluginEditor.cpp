@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "UI/Widgets.h"
+#include "Randomizer.h"
 
 namespace
 {
@@ -188,6 +189,7 @@ private:
     ToggleChip* playChip = nullptr;
     ToggleChip* hostSyncChip = nullptr;
     juce::TextButton trigButton { "TRIG" }, advButton { "ADV" };
+    juce::TextButton beatButton { "RANDOM BEAT" }, grooveButton { "RANDOM GROOVE" };
     Led stepLed;
     juce::String shownPresetName;
     std::unique_ptr<juce::AlertWindow> dialog;   // owned here so it can't outlive the editor
@@ -256,6 +258,15 @@ private:
         advButton.onClick = [this] { proc.advanceManual(); };
         addAndMakeVisible (trigButton);
         addAndMakeVisible (advButton);
+        beatButton.setTooltip ("Randomize the whole patch into a drum beat: kicks, snares, hats, short decays");
+        grooveButton.setTooltip ("Randomize the whole patch into a rhythmic bassline, in a random key");
+        beatButton.onClick = [this] { Randomizer::randomizeBeat (state, rng); };
+        grooveButton.onClick = [this] { Randomizer::randomizeGroove (state, rng); };
+        for (auto* b : { &beatButton, &grooveButton })
+        {
+            b->getProperties().set ("accent", true);
+            addAndMakeVisible (b);
+        }
         stepLed.setTooltip ("Step trigger");
         addAndMakeVisible (stepLed);
 
@@ -278,14 +289,14 @@ private:
 
         addAndMakeVisible (scope);
         row2 = {
-            { "VCF", { { knob ("filterCutoff", "CUTOFF"), 1.25f }, { knob ("filterRes", "RESONANCE"), 1 },
+            { "VCF", { { knob ("filterCutoff", "CUTOFF"), 1.25f }, { knob ("filterRes", "RESONANCE"), 1 }, { knob ("drive", "DRIVE"), 1 },
                        { knob ("filterDecay", "DECAY"), 1 }, { knob ("filterEnvAmt", "EG AMT"), 1 },
                        { knob ("noiseVcfMod", "NOISE MOD"), 1 },
                        { make<SegmentedControl> (state, "filterMode", juce::StringArray { "LP", "HP" }, "MODE", true), 0.8f } } },
             { "VCA", { { knob ("vcaDecay", "DECAY"), 1 },
                        { make<SegmentedControl> (state, "vcaEgMode", juce::StringArray { "FAST", "SLOW" }, "ATTACK", true), 0.85f },
                        { knob ("vcaLevel", "VOLUME"), 1.15f } } },
-            { "OUTPUT", { { &scope, 4.35f } } },
+            { "OUTPUT", { { &scope, 3.6f } } },
         };
 
         auto* lfoWave = make<LegendCombo> (state, "lfoWave", "WAVE");
@@ -378,13 +389,17 @@ private:
         x += 4;
         place (prevButton, 28);
 
-        // Transport, centred
-        int tx = getWidth() / 2 - 170;
-        playChip->setBounds (tx, y, 84, h);        tx += 90;
-        trigButton.setBounds (tx, y, 54, h);       tx += 60;
-        advButton.setBounds (tx, y, 54, h);        tx += 58;
-        stepLed.setBounds (tx, y + 4, 20, 20);     tx += 28;
-        hostSyncChip->setBounds (tx, y, 108, h);
+        // Randomizers next to the logo
+        beatButton.setBounds (222, y, 118, h);
+        grooveButton.setBounds (346, y, 130, h);
+
+        // Transport
+        int tx = 496;
+        playChip->setBounds (tx, y, 80, h);        tx += 86;
+        trigButton.setBounds (tx, y, 50, h);       tx += 56;
+        advButton.setBounds (tx, y, 50, h);        tx += 54;
+        stepLed.setBounds (tx, y + 4, 20, 20);     tx += 26;
+        hostSyncChip->setBounds (tx, y, 100, h);
     }
 
     void place (juce::Component* c, juce::Rectangle<int> cell)
