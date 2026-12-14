@@ -783,6 +783,15 @@ private:
         }
     }
 
+    // AUTO keeps free lanes moderate (+/-30 %); the manual RND button uses the full range
+    void autoRandomizeLane (int l)
+    {
+        if (laneSpecs[l].freeLane >= 0)
+            Randomizer::autoRandomizeFreeLane (state, laneSpecs[l].freeLane, rng);
+        else
+            randomizeLane (l);
+    }
+
     void randomizeLane (int l)
     {
         const auto& spec = laneSpecs[l];
@@ -837,14 +846,14 @@ private:
                 // 25% chance per elapsed step (counts steps the UI timer skipped)
                 const float chance = 1.0f - std::pow (0.75f, (float) newTriggers);
                 if (rng.nextFloat() < chance)
-                    randomizeLane (l);
+                    autoRandomizeLane (l);
                 continue;
             }
             const long long block = autoStepCounter / blockLen[mode];
             if (block != autoLastBlock[(size_t) l])
             {
                 autoLastBlock[(size_t) l] = block;
-                randomizeLane (l);
+                autoRandomizeLane (l);
             }
         }
     }

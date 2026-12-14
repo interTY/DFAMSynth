@@ -15,4 +15,8 @@ namespace Randomizer
     // A rhythmic bassline: scale-quantized root/fifth/octave movement with
     // accents, ghost notes and rests, resonant filter envelope, drive, glide.
     void randomizeGroove (juce::AudioProcessorValueTreeState& state, juce::Random& rng);
+
+    // AUTO re-roll of free lane 0..4: new steps within +/-30 % (the moderate
+    // range Random Beat/Groove use), so an evolving lane never goes wild.
+    void autoRandomizeFreeLane (juce::AudioProcessorValueTreeState& state, int lane, juce::Random& rng);
 }

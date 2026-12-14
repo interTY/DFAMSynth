@@ -185,6 +185,8 @@ private:
     LaneGlide pitchGlider, panGlider;
     std::array<LaneGlide, LaneTargets::kNumFreeLanes> laneGliders;
     std::vector<float> reverbMixPerSample, reverbCoeffPerSample;
+    std::array<float, LaneTargets::table.size()> laneCarry = {};      // last effective value of each lane target
+    std::array<bool, LaneTargets::table.size()> laneCarryValid = {};
     std::atomic<float>* panGlideParam = nullptr;
     std::array<std::atomic<float>*, LaneTargets::kNumFreeLanes> laneTargetParams = {};
     std::array<std::atomic<float>*, LaneTargets::kNumFreeLanes> laneGlideParams = {};

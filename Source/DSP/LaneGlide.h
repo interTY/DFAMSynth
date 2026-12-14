@@ -13,12 +13,14 @@ public:
         delta = 0.0;
     }
 
-    void setTarget (float target, float glide01, double stepSamples)
+    // minSamples: shortest ramp even at glide 0 (an anti-click ramp; 0 = true jump)
+    void setTarget (float target, float glide01, double stepSamples, double minSamples = 0.0)
     {
         if (target == goal) return;
         goal = target;
-        const double len = (double) glide01 * stepSamples;
-        if (glide01 <= 0.001f || len < 1.0)
+        double len = glide01 > 0.001f ? (double) glide01 * stepSamples : 0.0;
+        if (len < minSamples) len = minSamples;
+        if (len < 1.0)
         {
             value = goal;
             remaining = 0;

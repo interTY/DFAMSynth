@@ -115,11 +115,13 @@ namespace
     // from a curated, musical set with moderate steps (+/-30 %). waveSteps, if
     // given, are used when VCO1 WAVE is rolled (per-hit timbre of a beat).
     // Returns the auto-randomize keys of the lanes that got a target.
-    juce::StringArray rollFreeLanes (Writer& w, const float* waveSteps)
+    // allowPitch: VCO2 FREQ may be rolled (drums: detuned hits are fine; a
+    // groove would go off-scale, the lane steps are not quantised)
+    juce::StringArray rollFreeLanes (Writer& w, const float* waveSteps, bool allowPitch)
     {
         static const char* subset[] = { "filterCutoff", "filterRes", "resoDecay", "resoTone", "resoMix", "delayMix",
-                                        "delayFeedback", "fmAmount", "vco2Freq", "noiseLevel", "vco1Wave", "ringModFreq" };
-        constexpr int subsetSize = (int) (sizeof (subset) / sizeof (subset[0]));
+                                        "delayFeedback", "fmAmount", "noiseLevel", "vco1Wave", "ringModFreq", "vco2Freq" };
+        const int subsetSize = (int) (sizeof (subset) / sizeof (subset[0])) - (allowPitch ? 0 : 1);   // vco2Freq is last
         for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
         {
             w.set (LaneTargets::targetParamId (l), 0.0f);
@@ -297,7 +299,7 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
     // ---- Keep it moving: 1-2 timbre lanes mutate on their own (never pitch or
     // velocity, so the rhythm and the drum roles stay intact)
     juce::StringArray evolving { "pan" };
-    evolving.addArray (rollFreeLanes (w, waveSteps));
+    evolving.addArray (rollFreeLanes (w, waveSteps, true));
     const int numEvolving = 1 + rng.nextInt (2);
     for (int n = 0; n < numEvolving && evolving.size() > 0; ++n)
     {
@@ -441,5 +443,14 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     w.set ("reverbFilter", w.range (2500.0f, 6000.0f));
     w.set ("reverbMix", w.range (0.0f, 0.1f));
 
-    rollFreeLanes (w, nullptr);
+    rollFreeLanes (w, nullptr, false);
+}
+
+//==============================================================================
+void Randomizer::autoRandomizeFreeLane (APVTS& state, int lane, juce::Random& rng)
+{
+    if (lane < 0 || lane >= LaneTargets::kNumFreeLanes) return;
+    Writer w { state, rng };
+    for (int i = 0; i < 8; ++i)
+        w.set (LaneTargets::stepParamId (lane, i), w.range (-0.3f, 0.3f));
 }

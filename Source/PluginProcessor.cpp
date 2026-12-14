@@ -540,6 +540,7 @@ void DFAMSynthAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlo
     pitchGlider.reset(0.0f);
     panGlider.reset(0.0f);
     for (auto& g : laneGliders) g.reset(0.0f);
+    laneCarryValid.fill(false);
     reverbWetR.assign(static_cast<size_t>(juce::jmax(512, samplesPerBlock)), 0.0f);
     reverbFilterStateL = reverbFilterStateR = 0.0f;
 
@@ -934,6 +935,9 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         for (int i = 0; i < 8; ++i)
             laneSteps[(size_t) l][(size_t) i] = juce::jlimit(-1.0f, 1.0f, laneStepParams[(size_t) l][(size_t) i]->load());
     }
+    std::array<bool, LaneTargets::table.size()> laneTargeted {};
+    for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
+        laneTargeted[static_cast<size_t>(laneTarget[(size_t) l])] = laneTarget[(size_t) l] != 0;
     const float pitchGlideAmt = pitchGlideParam->load();
     const float panGlideAmt = panGlideParam->load();
 
@@ -981,8 +985,16 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         if (groups & kDerivLfo)
             lfoPhaseInc = lfoSync ? (lfoRate * (tempo / 60.0f)) / currentSampleRate : lfoRate / currentSampleRate;
     };
+    // Targets read per sample ramp linearly to each new control point over the
+    // next kLaneControlInterval samples (no 32-sample staircase, no clicks)
+    std::array<float, LaneTargets::table.size()> laneInc {};
+    std::array<int, LaneTargets::table.size()> laneRamping {};
+    int numLaneRamping = 0;
+    const double laneMinRamp = 0.002 * currentSampleRate;   // even "jump" takes 2 ms: no clicks on levels/mixes
+
     auto applyLanes = [&]
     {
+        numLaneRamping = 0;
         std::array<float, LaneTargets::table.size()> sum {};
         std::array<bool, LaneTargets::table.size()> has {};
         for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
@@ -1001,10 +1013,18 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 const auto& range = laneTargetRanged[t]->getNormalisableRange();
                 eff = range.convertFrom0to1(juce::jlimit(0.0f, 1.0f, range.convertTo0to1(laneBase[t]) + sum[t]));
             }
-            if (eff != *laneLocal[t])
+            const unsigned group = derivedGroup(t);
+            if (group == 0)
+            {
+                // read per sample: ramp there over the next control interval
+                laneInc[t] = (eff - *laneLocal[t]) / static_cast<float>(kLaneControlInterval);
+                if (laneInc[t] != 0.0f)
+                    laneRamping[static_cast<size_t>(numLaneRamping++)] = static_cast<int>(t);
+            }
+            else if (eff != *laneLocal[t])
             {
                 *laneLocal[t] = eff;
-                dirty |= derivedGroup(t);
+                dirty |= group;
             }
         }
         if (dirty != 0)
@@ -1016,6 +1036,12 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                                           std::memory_order_relaxed);
         }
     };
+
+    // Per-sample targets continue from where the last block left them (their
+    // ramps would otherwise restart from the knob value at every block)
+    for (size_t t = 1; t < laneTargeted.size(); ++t)
+        if (laneTargeted[t] && laneCarryValid[t] && derivedGroup(t) == 0)
+            *laneLocal[t] = laneCarry[t];
 
     // Check for manual trigger/advance
     bool doManualTrigger = manualTrigger.exchange(false);
@@ -1078,7 +1104,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             const double sps = sequencer.getSamplesPerStep();
             for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
             {
-                laneGliders[(size_t) l].setTarget(laneSteps[(size_t) l][(size_t) cur], laneGlideAmt[(size_t) l], sps);
+                laneGliders[(size_t) l].setTarget(laneSteps[(size_t) l][(size_t) cur], laneGlideAmt[(size_t) l], sps, laneMinRamp);
                 laneGliders[(size_t) l].process();
             }
             if (sample % kLaneControlInterval == 0)
@@ -1087,6 +1113,11 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                     applyLanes();
                 else if (sample == 0)
                     for (auto& d : laneDisplay) d.store(-1.0f, std::memory_order_relaxed);
+            }
+            for (int k = 0; k < numLaneRamping; ++k)
+            {
+                const auto t = static_cast<size_t>(laneRamping[static_cast<size_t>(k)]);
+                *laneLocal[t] += laneInc[t];
             }
         }
 
@@ -1420,6 +1451,12 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         leftChannel[sample] = output * leftGain;
         if (rightChannel != nullptr)
             rightChannel[sample] = output * rightGain;
+    }
+
+    for (size_t t = 1; t < laneTargeted.size(); ++t)
+    {
+        laneCarryValid[t] = laneTargeted[t];
+        laneCarry[t] = *laneLocal[t];
     }
 
     // 3. Apply reverb (final stage, post-delay, post-ring)

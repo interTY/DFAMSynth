@@ -883,6 +883,53 @@ static void randomBeatLanes()
     CHECK (groove[0] > 0 && groove[1] + groove[2] > 0, "Random Groove: rolls %d/%d/%d", groove[0], groove[1], groove[2]);
 }
 
+// ---- Final review fixes (free lanes) ---------------------------------------
+
+// A lane jumping a level knob at a step must not click
+static void laneLevelNoClick()
+{
+    DFAMSynthAudioProcessor p;
+    cleanVoice (p);
+    setParam (p, "vco1Wave", 0.0f);   // sine: smooth signal, so any jump shows
+    setLane (p, 0, "vco1Level", { 0.0f, -1.0f });
+    const auto y = renderProc (p, 2.0);
+    float maxJump = 0, peak = 0;
+    size_t at = 0;
+    for (size_t i = (size_t) (0.01 * kFs); i < y.size(); ++i) { if (std::abs (y[i] - y[i - 1]) > maxJump) { maxJump = std::abs (y[i] - y[i - 1]); at = i; } peak = std::max (peak, std::abs (y[i])); }
+    if (maxJump >= 0.05f * peak) std::printf ("    max jump at sample %zu (%.4f s): %g -> %g\n", at, at / kFs, y[at - 1], y[at]);
+    CHECK (peak > 0.05f, "voice silent (peak %g)", peak);
+    CHECK (maxJump < 0.05f * peak, "level lane: sample jump %g (peak %g), want < 5 %% of peak", maxJump, peak);
+}
+
+// AUTO re-rolls of a free lane stay moderate (the manual RND keeps the full range)
+static void autoFreeLaneModerate()
+{
+    DFAMSynthAudioProcessor p;
+    juce::Random rng (7);
+    float maxAbs = 0;
+    for (int n = 0; n < 50; ++n)
+    {
+        Randomizer::autoRandomizeFreeLane (p.getAPVTS(), 2, rng);
+        for (int s = 0; s < 8; ++s) maxAbs = std::max (maxAbs, std::abs (getParam (p, LaneTargets::stepParamId (2, s).toRawUTF8())));
+    }
+    CHECK (maxAbs <= 0.3001f && maxAbs > 0.2f, "auto re-roll steps up to %g, want within 0.3", maxAbs);
+}
+
+// Random Groove never puts an (unquantised) pitch target on a lane
+static void grooveNoVco2FreqLane()
+{
+    int found = 0;
+    for (int seed = 1; seed <= 300; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        juce::Random rng (seed);
+        Randomizer::randomizeGroove (p.getAPVTS(), rng);
+        for (int l = 0; l < 5; ++l)
+            if ((int) getParam (p, LaneTargets::targetParamId (l).toRawUTF8()) == LaneTargets::indexOf ("vco2Freq")) ++found;
+    }
+    CHECK (found == 0, "Random Groove put VCO2 FREQ on a lane %d times in 300 rolls", found);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -920,6 +967,9 @@ static const Test tests[] = {
     { "pitchGlideNotExtreme", pitchGlideNotExtreme },
     { "laneAssign", laneAssign },
     { "randomBeatLanes", randomBeatLanes },
+    { "laneLevelNoClick", laneLevelNoClick },
+    { "autoFreeLaneModerate", autoFreeLaneModerate },
+    { "grooveNoVco2FreqLane", grooveNoVco2FreqLane },
 };
 
 int main (int argc, char* argv[])
