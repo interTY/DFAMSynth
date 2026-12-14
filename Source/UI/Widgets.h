@@ -89,6 +89,29 @@ private:
 };
 
 //==============================================================================
+// A chip that steps through a choice parameter on each click (last wraps to the
+// first). Each state has its own label and LED colour; state 0 reads as "off".
+class CycleChip : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    CycleChip (APVTS& state, const juce::String& paramID, juce::StringArray stateLabels,
+               juce::Array<juce::Colour> stateColours);
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    int getIndex() const { return index; }
+
+private:
+    juce::StringArray labels;
+    juce::Array<juce::Colour> colours;
+    int index = 0;
+    juce::RangedAudioParameter* param = nullptr;
+    std::unique_ptr<juce::ParameterAttachment> attachment;
+};
+
+//==============================================================================
 // One sequencer lane: 16 drawable bars. Click / drag across to paint values,
 // double-click a step to reset it, right-click a step to end the lane there.
 // Steps past the lane's length are dimmed. Semitone lanes snap (shift = fine).

@@ -360,6 +360,7 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
     // FOLD: now and then West-Coast folds (often on Industrial); otherwise off,
     // so a fold never leaks in from the previous patch
     w.set ("fold", w.chance (industrial ? 0.5f : 0.15f) ? w.range (0.2f, 0.8f) : 0.0f);
+    w.set ("resoSync", 0.0f);   // the recipes tune the resonator themselves
 
     // Wave banks: CLASSIC stays the base sound; BOOM keeps its sine. Industrial
     // leans on the cold DIGITAL and frayed NOISE tables.
@@ -718,6 +719,8 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     }
     w.set ("vco2Bank", bass == 3 ? (w.chance (0.6f) ? (float) w.pick ({ 3, 1 }) : 0.0f)
                                  : (w.chance (0.4f) ? (float) w.pick ({ 1, 2, 3, 4 }) : 0.0f));
+
+    w.set ("resoSync", 0.0f);   // free resonator, as the recipes expect
 
     // FOLD: sometimes, never on the clean SUB bass
     w.set ("fold", bass != 0 && w.chance (0.2f) ? w.range (0.15f, 0.6f) : 0.0f);

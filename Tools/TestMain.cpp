@@ -2113,6 +2113,96 @@ static void waveHostTextNotClassicNames()
     CHECK (std::abs (back - 0.25f) < 1e-4f, "host typed 25%% -> %g, want 0.25", back);
 }
 
+// ---- Resonator SYNC OSC -------------------------------------------------------
+
+static void resoSyncParam()
+{
+    DFAMSynthAudioProcessor p;
+    auto* c = dynamic_cast<juce::AudioParameterChoice*> (p.getAPVTS().getParameter ("resoSync"));
+    CHECK (c != nullptr, "no resoSync parameter");
+    if (c == nullptr) return;
+    CHECK (c->choices == juce::StringArray ({ "FREE", "OSC", "OSC -1", "OSC +1" }), "choices %s", c->choices.joinIntoString (",").toRawUTF8());
+    CHECK (c->getIndex() == 0, "default %d", c->getIndex());
+}
+
+static void resoSyncFrequencies()
+{
+    using P = DFAMSynthAudioProcessor;
+    const struct { int mode; float semis; float hz; } cases[] = {
+        { 1, 0.0f, 65.41f }, { 2, 0.0f, 32.705f }, { 3, 0.0f, 130.82f },
+        { 1, 7.0f, 65.41f * std::exp2 (7.0f / 12.0f) }, { 3, -12.0f, 65.41f } };
+    for (auto& c : cases)
+    {
+        const float got = P::resoSyncFrequency (c.mode, c.semis);
+        CHECK (std::abs (got - c.hz) < 0.01f * c.hz, "mode %d at %+.0f st: %.2f Hz, want %.2f", c.mode, c.semis, got, c.hz);
+    }
+    CHECK (P::resoSyncFrequency (0, 5.0f) == 0.0f, "FREE must return 0");
+}
+
+// Resonator alone (dry voice muted out of the measurement by mix 1), String model: its pitch
+static double resoPitch (int syncMode, float vco1Semis, float tuneHz, float track = 1.0f)
+{
+    DFAMSynthAudioProcessor p;
+    deterministicPatch (p);
+    slowClock (p);
+    for (int s = 1; s <= 16; ++s) setParam (p, ("seqPitch" + juce::String (s)).toRawUTF8(), 5.0f);   // pitch must not matter
+    setParam (p, "resoTrack", track);
+    setParam (p, "resoModel", 4.0f);    // String
+    setParam (p, "resoMix", 1.0f);
+    setParam (p, "resoDecay", 2.0f);
+    setParam (p, "resoTune", tuneHz);
+    setParam (p, "vco1Freq", vco1Semis);
+    setParam (p, "resoSync", (float) syncMode);
+    for (auto* id : { "delayMix", "reverbMix", "ringModMix" }) setParam (p, id, 0.0f);
+    for (int l = 0; l < 5; ++l) setLane (p, l, "", { 0.0f });
+    const auto y = slice (renderProc (p, 1.5), 0.6, 1.4);
+    return peakIn (y, 40.0, 400.0);
+}
+
+static void resoSyncInSynth()
+{
+    // vco1 at +12 st, steps at +5 st, TRACK 100 %: SYNC must sound like FREE tuned
+    // straight to 130.8 / 65.4 / 261.6 Hz with no tracking (compare the strongest partial)
+    const float want[] = { 0.0f, 65.41f * 2.0f, 65.41f, 65.41f * 4.0f };
+    for (int mode = 1; mode <= 3; ++mode)
+    {
+        const double got = resoPitch (mode, 12.0f, 1000.0f), ref = resoPitch (0, 12.0f, want[mode], 0.0f);
+        CHECK (std::abs (got - ref) < 0.02 * ref, "SYNC mode %d: strongest partial %.1f Hz, FREE at %.1f Hz gives %.1f", mode, got, want[mode], ref);
+    }
+}
+
+static void resoSyncChipCycles()
+{
+    DFAMSynthAudioProcessor p;
+    CycleChip chip (p.getAPVTS(), "resoSync", { "SYNC OSC", "OSC", "OSC -1", "OSC +1" },
+                    { juce::Colours::grey, juce::Colours::green, juce::Colours::red, juce::Colours::yellow });
+    chip.setSize (80, 26);
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    const auto now = juce::Time::getCurrentTime();
+    const juce::MouseEvent ev (src, { 10.0f, 10.0f }, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                               &chip, &chip, now, { 10.0f, 10.0f }, now, 1, false);
+    const int want[] = { 1, 2, 3, 0 };
+    for (int w : want)
+    {
+        chip.mouseDown (ev);
+        CHECK ((int) getParam (p, "resoSync") == w, "after click: %d, want %d", (int) getParam (p, "resoSync"), w);
+    }
+}
+
+static void randomRollsResoFree()
+{
+    for (int beat = 0; beat < 2; ++beat)
+        for (int seed = 1; seed <= 40; ++seed)
+        {
+            DFAMSynthAudioProcessor p;
+            setParam (p, "resoSync", 2.0f);
+            juce::Random rng (seed);
+            if (beat) Randomizer::randomizeBeat (p.getAPVTS(), rng);
+            else      Randomizer::randomizeGroove (p.getAPVTS(), rng);
+            CHECK (getParam (p, "resoSync") == 0.0f, "%s seed %d left resoSync %g", beat ? "beat" : "groove", seed, getParam (p, "resoSync"));
+        }
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -2207,6 +2297,11 @@ static const Test tests[] = {
     { "foldLowAmountNoNotch", foldLowAmountNoNotch },
     { "bankDoubleSwitchNoClick", bankDoubleSwitchNoClick },
     { "waveHostTextNotClassicNames", waveHostTextNotClassicNames },
+    { "resoSyncParam", resoSyncParam },
+    { "resoSyncFrequencies", resoSyncFrequencies },
+    { "resoSyncInSynth", resoSyncInSynth },
+    { "resoSyncChipCycles", resoSyncChipCycles },
+    { "randomRollsResoFree", randomRollsResoFree },
 };
 
 int main (int argc, char* argv[])

@@ -255,6 +255,58 @@ void ToggleChip::mouseDown (const juce::MouseEvent&)
 }
 
 //==============================================================================
+CycleChip::CycleChip (APVTS& state, const juce::String& paramID, juce::StringArray stateLabels,
+                      juce::Array<juce::Colour> stateColours)
+    : labels (std::move (stateLabels)), colours (std::move (stateColours))
+{
+    param = state.getParameter (paramID);
+    if (param != nullptr)
+    {
+        attachment = std::make_unique<juce::ParameterAttachment> (*param, [this] (float v)
+        {
+            index = juce::jlimit (0, juce::jmax (0, labels.size() - 1), juce::roundToInt (v));
+            repaint();
+        });
+        attachment->sendInitialUpdate();
+        setTooltip (param->getName (64) + "  -  click to step through");
+    }
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+void CycleChip::paint (juce::Graphics& g)
+{
+    const bool on = index > 0;
+    const auto col = colours[index];
+    auto r = getLocalBounds().toFloat().reduced (0.5f);
+    const bool over = isMouseOver();
+    g.setColour (on ? col.withAlpha (0.16f) : (over ? Theme::panelHi.brighter (0.06f) : Theme::panelHi));
+    g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (on ? col.withAlpha (0.7f) : (over ? Theme::edge.brighter (0.4f) : Theme::edge));
+    g.drawRoundedRectangle (r, 5.0f, 1.0f);
+
+    auto inner = r.reduced (8.0f, 0.0f);
+    auto ledArea = inner.removeFromLeft (8.0f).withSizeKeepingCentre (7.0f, 7.0f);
+    if (on)
+    {
+        g.setColour (col.withAlpha (0.35f));
+        g.fillEllipse (ledArea.expanded (3.0f));
+    }
+    g.setColour (on ? col : Theme::textFaint);
+    g.fillEllipse (ledArea);
+
+    g.setFont (Theme::legend (juce::jmin (11.0f, r.getHeight() * 0.46f)));
+    g.setColour (on ? Theme::text : Theme::textDim);
+    g.drawText (labels[index], inner.withTrimmedLeft (6.0f).toNearestInt(), juce::Justification::centred, false);
+}
+
+void CycleChip::mouseDown (const juce::MouseEvent&)
+{
+    if (attachment == nullptr || param == nullptr || labels.isEmpty()) return;
+    const int next = (index + 1) % labels.size();
+    attachment->setValueAsCompleteGesture ((float) next);
+}
+
+//==============================================================================
 StepLane::StepLane (APVTS& state, const juce::StringArray& paramIDs, bool snapToSemitones, const juce::String& lengthParamID)
     : snap (snapToSemitones)
 {

@@ -67,6 +67,9 @@ public:
     static constexpr int kLaneControlInterval = 32;
     // Length of a delay-sync note value (delayDiv index) in beats
     static double delayDivisionBeats(int index);
+    // Resonator SYNC OSC: the resonator's pitch from VCO 1's FREQ knob (semitones
+    // from C2); mode 1 = unison, 2 = one octave down, 3 = one octave up, 0 = FREE (returns 0)
+    static float resoSyncFrequency(int mode, float vco1Semis);
     // Current step of a sequencer row (0 pitch, 1 velocity, 2 pan, 3..7 = L1..L5)
     int getLanePosition(int row) const { return row >= 0 && row < 8 ? uiLanePos[(size_t) row].load(std::memory_order_relaxed) : 0; }
     bool isSequencerRunning() const { return uiRunning.load(); }
@@ -256,6 +259,7 @@ private:
     std::atomic<float>* resoModelParam = nullptr;
     std::atomic<float>* resoTuneParam = nullptr;
     std::atomic<float>* resoTrackParam = nullptr;
+    std::atomic<float>* resoSyncParam = nullptr;
     std::atomic<float>* resoDecayParam = nullptr;
     std::atomic<float>* resoToneParam = nullptr;
     std::atomic<float>* resoStructureParam = nullptr;

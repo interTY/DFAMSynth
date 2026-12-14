@@ -98,6 +98,7 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
     resoModelParam = apvts.getRawParameterValue("resoModel");
     resoTuneParam = apvts.getRawParameterValue("resoTune");
     resoTrackParam = apvts.getRawParameterValue("resoTrack");
+    resoSyncParam = apvts.getRawParameterValue("resoSync");
     resoDecayParam = apvts.getRawParameterValue("resoDecay");
     resoToneParam = apvts.getRawParameterValue("resoTone");
     resoStructureParam = apvts.getRawParameterValue("resoStructure");
@@ -369,6 +370,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("resoTune", 1), "Resonator Tune", tune, 220.0f, floatAttr(Fmt::Hz)));
     }
+    // SYNC OSC: tune the resonator to VCO 1's base pitch (FREQ knob), as is or an octave down / up
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID("resoSync", 1), "Resonator Sync Osc",
+        juce::StringArray("FREE", "OSC", "OSC -1", "OSC +1"), 0));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("resoTrack", 1), "Resonator Track",
         juce::NormalisableRange<float>(0.0f, 1.0f), 1.0f, floatAttr(Fmt::Percent)));
@@ -834,6 +839,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     reso.setModel(static_cast<Resonator::Model>(juce::jlimit(0, 5, static_cast<int>(resoModelParam->load()))));
     float resoTune = resoTuneParam->load();
     float resoTrack = resoTrackParam->load();
+    const int resoSync = juce::jlimit(0, 3, juce::roundToInt(resoSyncParam->load()));
     float resoDecay = resoDecayParam->load();
     float resoTone = resoToneParam->load();
     float resoStructure = resoStructureParam->load();
@@ -1424,9 +1430,16 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
             if (! resoIdle)
             {
-                const float track = juce::jlimit(0.0f, 1.0f, resoTrack + resoTrackMod);
-                const float stepSemis = std::log2(sequencer.getCurrentPitchMultiplier()) * 12.0f;
-                reso.setFrequency(resoTune * std::exp2(resoTuneMod + track * stepSemis / 12.0f));
+                if (resoSync > 0)   // SYNC OSC: VCO 1's base pitch, whatever the step pitch
+                {
+                    reso.setFrequency(resoSyncFrequency(resoSync, vco1Freq) * std::exp2(resoTuneMod));
+                }
+                else
+                {
+                    const float track = juce::jlimit(0.0f, 1.0f, resoTrack + resoTrackMod);
+                    const float stepSemis = std::log2(sequencer.getCurrentPitchMultiplier()) * 12.0f;
+                    reso.setFrequency(resoTune * std::exp2(resoTuneMod + track * stepSemis / 12.0f));
+                }
                 reso.setDecay(resoDecay * std::pow(4.0f, juce::jlimit(-1.0f, 1.0f, resoDecayMod)));
                 reso.setTone(juce::jlimit(0.0f, 1.0f, resoTone + resoToneMod));
                 reso.setStructure(juce::jlimit(0.0f, 1.0f, resoStructure + resoStructMod));
@@ -1604,6 +1617,13 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         wp = (wp + 1) % scopeSize;
     }
     scopeWritePos.store(wp, std::memory_order_release);
+}
+
+float DFAMSynthAudioProcessor::resoSyncFrequency(int mode, float vco1Semis)
+{
+    static const float octave[] = { 0.0f, 1.0f, 0.5f, 2.0f };
+    if (mode < 1 || mode > 3) return 0.0f;
+    return 65.41f * std::exp2(vco1Semis / 12.0f) * octave[mode];   // C2 = 65.41 Hz, as VCO 1
 }
 
 double DFAMSynthAudioProcessor::delayDivisionBeats(int index)

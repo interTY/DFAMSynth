@@ -174,6 +174,7 @@ public:
     //==========================================================================
     void tick()
     {
+        updateResoSyncKnobs();
         for (int v = 0; v < 2; ++v)
             if (waveKnob[(size_t) v] != nullptr && bankOf (v) != shownBank[(size_t) v])
             {
@@ -291,6 +292,35 @@ private:
     std::vector<Knob*> allKnobs;
     // WAVE knobs name the position within their VCO's bank ("A>E", "REED" ...)
     std::array<Knob*, 2> waveKnob {};
+    // Resonator SYNC OSC: TUNE and TRACK step aside, TUNE shows the synced pitch
+    CycleChip* resoSyncChip = nullptr;
+    Knob* resoTuneKnob = nullptr;
+    Knob* resoTrackKnob = nullptr;
+    int shownResoSync = -1;
+    float shownVco1Freq = -999.0f;
+    int resoSyncMode() const
+    {
+        const auto* v = state.getRawParameterValue ("resoSync");
+        return v != nullptr ? juce::jlimit (0, 3, juce::roundToInt (v->load())) : 0;
+    }
+    float vco1Semis() const
+    {
+        const auto* v = state.getRawParameterValue ("vco1Freq");
+        return v != nullptr ? v->load() : 0.0f;
+    }
+    void updateResoSyncKnobs()
+    {
+        if (resoTuneKnob == nullptr || (resoSyncMode() == shownResoSync && vco1Semis() == shownVco1Freq)) return;
+        shownResoSync = resoSyncMode();
+        shownVco1Freq = vco1Semis();
+        const bool synced = shownResoSync > 0;
+        for (auto* k : { resoTuneKnob, resoTrackKnob })
+        {
+            k->setEnabled (! synced);
+            k->setAlpha (synced ? 0.45f : 1.0f);
+        }
+        resoTuneKnob->repaint();
+    }
     std::array<int, 2> shownBank { -1, -1 };
     int bankOf (int vco) const
     {
@@ -453,10 +483,26 @@ private:
         row4 = {
             { "RESONATOR", { { make<SegmentedControl> (state, "resoModel",
                                    juce::StringArray { "METAL", "WOOD", "GLASS", "GONG", "STRING", "TUBE" }, "MODEL"), 4 },
-                             { knob ("resoTune", "TUNE"), 1 }, { knob ("resoTrack", "TRACK"), 1 },
+                             { resoSyncChip = make<CycleChip> (state, "resoSync", juce::StringArray { "SYNC OSC", "OSC", "OSC -1", "OSC +1" },
+                                   juce::Array<juce::Colour> { Theme::textFaint, juce::Colour (0xff7bd88f), juce::Colour (0xffff6b6b), juce::Colour (0xffffd166) }), 1.2f },
+                             { resoTuneKnob = knob ("resoTune", "TUNE"), 1 }, { resoTrackKnob = knob ("resoTrack", "TRACK"), 1 },
                              { knob ("resoDecay", "DECAY"), 1 }, { knob ("resoTone", "TONE"), 1 },
                              { knob ("resoStructure", "STRUCT"), 1 }, { knob ("resoMix", "MIX"), 1 } } },
         };
+
+        // SYNC OSC (after the attachment, which sets its own text function)
+        if (resoTuneKnob != nullptr)   // synced: show the pitch the resonator really has
+        {
+            auto plain = resoTuneKnob->slider.textFromValueFunction;
+            resoTuneKnob->slider.textFromValueFunction = [this, plain] (double x) -> juce::String
+            {
+                if (resoSyncMode() == 0) return plain ? plain (x) : juce::String (x);
+                const float hz = DFAMSynthAudioProcessor::resoSyncFrequency (resoSyncMode(), vco1Semis());
+                return hz >= 1000.0f ? juce::String (hz / 1000.0f, 2) + " kHz" : juce::String (hz, 1) + " Hz";
+            };
+        }
+
+        updateResoSyncKnobs();
     }
 
     void buildSequencer()
@@ -573,7 +619,7 @@ private:
 
     void place (juce::Component* c, juce::Rectangle<int> cell)
     {
-        if (dynamic_cast<ToggleChip*> (c) != nullptr)
+        if (dynamic_cast<ToggleChip*> (c) != nullptr || dynamic_cast<CycleChip*> (c) != nullptr)
             c->setBounds (cell.reduced (4, 0).withSizeKeepingCentre (cell.getWidth() - 8, 28).translated (0, 4));
         else if (dynamic_cast<LegendCombo*> (c) != nullptr)
             c->setBounds (cell.reduced (3, 0).withSizeKeepingCentre (cell.getWidth() - 6, 45));
@@ -637,7 +683,7 @@ private:
             delayPingPongChip->setBounds (b.translated (0, -(b.getHeight() + gap) / 2));
         }
         updateDelayTimeKnob();
-        layoutRow (row4, { margin, 442, 880, 114 });
+        layoutRow (row4, { margin, 442, 960, 114 });
     }
 
     void layoutSequencer()
