@@ -1919,6 +1919,130 @@ static void bankSyncFm()
     CHECK (r > 0.5, "DIGITAL synced: period correlation %.2f", r);
 }
 
+// ---- FOLD + wave banks: Task 5 (banks in the synth) ---------------------------
+
+static void bankParamsExist()
+{
+    DFAMSynthAudioProcessor p;
+    const juce::StringArray want { "CLASSIC", "VOCAL", "DIGITAL", "ORGAN", "NOISE" };
+    for (auto* id : { "vco1Bank", "vco2Bank" })
+    {
+        auto* c = dynamic_cast<juce::AudioParameterChoice*> (p.getAPVTS().getParameter (id));
+        CHECK (c != nullptr, "%s missing", id);
+        if (c == nullptr) continue;
+        CHECK (c->choices == want, "%s choices: %s", id, c->choices.joinIntoString (",").toRawUTF8());
+        CHECK (c->getIndex() == 0, "%s default %d", id, c->getIndex());
+        CHECK (LaneTargets::indexOf (id) == -1, "%s must not be a lane target", id);
+    }
+}
+
+static std::vector<float> bankVoice (int bank, double seconds = 1.0)
+{
+    DFAMSynthAudioProcessor p;
+    cleanVoice (p);
+    setParam (p, "drive", 0.0f);
+    setParam (p, "vco1Wave", 0.5f);
+    setParam (p, "vco1Bank", (float) bank);
+    return slice (renderProc (p, seconds), 0.2, seconds);
+}
+
+static void bankChangesVoice()
+{
+    const double c = brightness (bankVoice (0)), v = brightness (bankVoice (1)), d = brightness (bankVoice (2));
+    std::printf ("    brightness CLASSIC %.5f VOCAL %.5f DIGITAL %.5f\n", c, v, d);
+    auto apart = [] (double a, double b) { return std::max (a, b) >= 1.2 * std::min (a, b); };
+    CHECK (apart (c, v) && apart (c, d) && apart (v, d), "banks sound too alike");
+}
+
+static void bankSwitchInSynthNoClick()
+{
+    auto steadyStep = [] (int bank)
+    {
+        DFAMSynthAudioProcessor p;
+        cleanVoice (p);
+        setParam (p, "drive", 0.0f);
+        setParam (p, "vco1Wave", 0.2f);
+        setParam (p, "vco1Bank", (float) bank);
+        return maxStep (slice (renderProc (p, 1.0), 0.2, 1.0));
+    };
+    const float steady = std::max (steadyStep (0), steadyStep (2));
+
+    DFAMSynthAudioProcessor p;
+    cleanVoice (p);
+    setParam (p, "drive", 0.0f);
+    setParam (p, "vco1Wave", 0.2f);
+    const int block = 480;   // 10 ms
+    p.setPlayConfigDetails (0, 2, kFs, block);
+    p.prepareToPlay (kFs, block);
+    juce::AudioBuffer<float> buf (2, block);
+    juce::MidiBuffer midi;
+    std::vector<float> y;
+    for (int b = 0; b < 100; ++b)
+    {
+        if (b % 10 == 0) setParam (p, "vco1Bank", (b / 10) % 2 == 0 ? 2.0f : 0.0f);
+        buf.clear();
+        p.processBlock (buf, midi);
+        if (b >= 20) for (int i = 0; i < block; ++i) y.push_back (buf.getSample (0, i));
+    }
+    const float sw = maxStep (y);
+    std::printf ("    synth max step: steady %.4f switching %.4f\n", steady, sw);
+    CHECK (sw <= 1.2f * steady, "bank flips jump %.4f (steady %.4f)", sw, steady);
+}
+
+static void randomRollsBanks()
+{
+    std::array<std::array<int, WaveBanks::kNumBanks>, 2> count {};
+    int ind = 0, indHard = 0;
+    for (int beat = 0; beat < 2; ++beat)
+        for (int seed = 1; seed <= 300; ++seed)
+        {
+            DFAMSynthAudioProcessor p;
+            juce::Random rng (seed * 0x9E3779B97F4A7C15LL + (beat ? 12345 : 777));
+            rng.nextInt(); rng.nextInt();
+            setParam (p, "vco1Bank", 3.0f);   // must not leak in
+            setParam (p, "vco2Bank", 3.0f);
+            if (beat) Randomizer::randomizeBeat (p.getAPVTS(), rng);
+            else      Randomizer::randomizeGroove (p.getAPVTS(), rng);
+            auto bankOf = [&p] (const char* id) { const float v = getParam (p, id); return std::isfinite (v) ? juce::jlimit (0, WaveBanks::kNumBanks - 1, (int) v) : 0; };
+            const int b1 = bankOf ("vco1Bank"), b2 = bankOf ("vco2Bank");
+            ++count[0][(size_t) b1]; ++count[1][(size_t) b2];
+            if (beat && prop (p, "presetName").contains ("Industrial"))
+            {
+                ++ind;
+                indHard += b1 == WaveBanks::Digital || b1 == WaveBanks::Noise || b2 == WaveBanks::Digital || b2 == WaveBanks::Noise;
+            }
+        }
+    for (int v = 0; v < 2; ++v)
+    {
+        std::printf ("    vco%d banks: %d %d %d %d %d\n", v + 1, count[v][0], count[v][1], count[v][2], count[v][3], count[v][4]);
+        for (int b = 1; b < WaveBanks::kNumBanks; ++b)
+            CHECK (count[v][(size_t) b] > count[v][0] / 20 || count[1 - v][(size_t) b] > 0, "bank %d never rolled", b);
+        CHECK (*std::max_element (count[v].begin(), count[v].end()) == count[v][0], "CLASSIC is not the most common on vco%d", v + 1);
+    }
+    std::printf ("    Industrial DIGITAL/NOISE %d/%d\n", indHard, ind);
+    CHECK (ind > 0 && indHard >= (int) (0.4 * ind), "Industrial hard banks %d of %d", indHard, ind);
+}
+
+static void sineRecipesKeepClassic()
+{
+    int boom = 0, sub = 0;
+    for (int seed = 1; seed <= 300; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        juce::Random rng (seed * 0x9E3779B97F4A7C15LL + 12345);
+        rng.nextInt(); rng.nextInt();
+        Randomizer::randomizeBeat (p.getAPVTS(), rng);
+        if (prop (p, "beatKick") == "BOOM") { ++boom; CHECK (getParam (p, "vco1Bank") == 0.0f, "BOOM with vco1Bank %g", getParam (p, "vco1Bank")); }
+
+        DFAMSynthAudioProcessor q;
+        juce::Random rng2 (seed * 0x9E3779B97F4A7C15LL + 777);
+        rng2.nextInt(); rng2.nextInt();
+        Randomizer::randomizeGroove (q.getAPVTS(), rng2);
+        if (prop (q, "bassType") == "SUB") { ++sub; CHECK (getParam (q, "vco1Bank") == 0.0f, "SUB with vco1Bank %g", getParam (q, "vco1Bank")); }
+    }
+    CHECK (boom > 10 && sub > 10, "too few BOOM (%d) / SUB (%d) rolls", boom, sub);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -2004,6 +2128,11 @@ static const Test tests[] = {
     { "classicBankUnchanged", classicBankUnchanged },
     { "bankSwitchNoClick", bankSwitchNoClick },
     { "bankSyncFm", bankSyncFm },
+    { "bankParamsExist", bankParamsExist },
+    { "bankChangesVoice", bankChangesVoice },
+    { "bankSwitchInSynthNoClick", bankSwitchInSynthNoClick },
+    { "randomRollsBanks", randomRollsBanks },
+    { "sineRecipesKeepClassic", sineRecipesKeepClassic },
 };
 
 int main (int argc, char* argv[])

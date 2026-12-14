@@ -361,6 +361,21 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
     // so a fold never leaks in from the previous patch
     w.set ("fold", w.chance (industrial ? 0.5f : 0.15f) ? w.range (0.2f, 0.8f) : 0.0f);
 
+    // Wave banks: CLASSIC stays the base sound; BOOM keeps its sine. Industrial
+    // leans on the cold DIGITAL and frayed NOISE tables.
+    // (0 CLASSIC, 1 VOCAL, 2 DIGITAL, 3 ORGAN, 4 NOISE)
+    auto otherBank = [&w] { return (float) w.pick ({ 1, 2, 3, 4 }); };
+    if (industrial)
+    {
+        w.set ("vco1Bank", kick != 0 && w.chance (0.5f) ? (float) w.pick ({ 2, 4 }) : 0.0f);
+        w.set ("vco2Bank", w.chance (0.5f) ? (float) w.pick ({ 2, 4 }) : 0.0f);
+    }
+    else
+    {
+        w.set ("vco1Bank", kick != 0 && w.chance (0.45f) ? otherBank() : 0.0f);
+        w.set ("vco2Bank", w.chance (0.5f) ? otherBank() : 0.0f);
+    }
+
     // Every following step (a hit or a rest) cuts the VCA: let the kick die away
     // (below -30 dB) before the next step at the current tempo instead of clicking off
     {
@@ -691,6 +706,19 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
         for (int s = 0; s < 16; ++s)
             w.set (LaneTargets::stepParamId (4, s), rhythm[s % 8] == 'A' ? w.range (0.12f, 0.22f) : w.range (-0.05f, 0.08f));
     }
+    // Wave banks: SUB keeps its clean sine; PLUCK likes ORGAN / VOCAL, ACID and
+    // REESE now and then go DIGITAL (0 CLASSIC, 1 VOCAL, 2 DIGITAL, 3 ORGAN, 4 NOISE)
+    switch (bass)
+    {
+        case 0:  w.set ("vco1Bank", 0.0f); break;
+        case 3:  w.set ("vco1Bank", w.chance (0.5f) ? (float) w.pick ({ 3, 1 }) : 0.0f); break;
+        case 1:
+        case 4:  w.set ("vco1Bank", w.chance (0.3f) ? 2.0f : 0.0f); break;
+        default: w.set ("vco1Bank", w.chance (0.3f) ? (float) w.pick ({ 1, 2, 3, 4 }) : 0.0f); break;
+    }
+    w.set ("vco2Bank", bass == 3 ? (w.chance (0.6f) ? (float) w.pick ({ 3, 1 }) : 0.0f)
+                                 : (w.chance (0.4f) ? (float) w.pick ({ 1, 2, 3, 4 }) : 0.0f));
+
     // FOLD: sometimes, never on the clean SUB bass
     w.set ("fold", bass != 0 && w.chance (0.2f) ? w.range (0.15f, 0.6f) : 0.0f);
 

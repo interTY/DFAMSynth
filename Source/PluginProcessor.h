@@ -179,6 +179,8 @@ private:
     std::atomic<float>* vcaLevelParam = nullptr;
     std::atomic<float>* driveParam = nullptr;
     std::atomic<float>* foldParam = nullptr;
+    std::atomic<float>* vco1BankParam = nullptr;
+    std::atomic<float>* vco2BankParam = nullptr;
     static constexpr double FM_INDEX = 12.0;  // max through-zero FM index
 
     std::atomic<float>* filterDecayParam = nullptr;

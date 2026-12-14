@@ -3,6 +3,7 @@
 #include "UI/Widgets.h"
 #include "Randomizer.h"
 #include "LaneTargets.h"
+#include "DSP/WaveBanks.h"
 
 namespace
 {
@@ -173,6 +174,12 @@ public:
     //==========================================================================
     void tick()
     {
+        for (int v = 0; v < 2; ++v)
+            if (waveKnob[(size_t) v] != nullptr && bankOf (v) != shownBank[(size_t) v])
+            {
+                shownBank[(size_t) v] = bankOf (v);
+                waveKnob[(size_t) v]->repaint();
+            }
         const bool running = proc.isSequencerRunning();
         const int step = proc.getCurrentSequencerStep();
         const int trig = proc.getStepTriggerCount();
@@ -282,6 +289,14 @@ private:
     }
 
     std::vector<Knob*> allKnobs;
+    // WAVE knobs name the position within their VCO's bank ("A>E", "REED" ...)
+    std::array<Knob*, 2> waveKnob {};
+    std::array<int, 2> shownBank { -1, -1 };
+    int bankOf (int vco) const
+    {
+        const auto* v = state.getRawParameterValue (vco == 0 ? "vco1Bank" : "vco2Bank");
+        return v != nullptr ? juce::jlimit (0, WaveBanks::kNumBanks - 1, juce::roundToInt (v->load())) : 0;
+    }
     Knob* delayTimeKnob = nullptr;
     Knob* delayDivKnob = nullptr;
     ToggleChip* delaySyncChip = nullptr;
@@ -394,12 +409,18 @@ private:
         row1 = {
             { "PITCH EG", { { knob ("vcoDecay", "DECAY"), 1 }, { knob ("vco1EgAmt", "VCO 1 AMT"), 1 },
                             { knob ("vco2EgAmt", "VCO 2 AMT"), 1 },
-                            { make<SegmentedControl> (state, "seqPitchMod", juce::StringArray { "1 + 2", "OFF", "2" }, "SEQ PITCH", true), 1 } } },
-            { "VCO 1", { { knob ("vco1Freq", "FREQ"), 1 }, { knob ("vco1Wave", "WAVE"), 1 }, { knob ("vco1Level", "LEVEL"), 1 } } },
-            { "VCO 2", { { knob ("vco2Freq", "FREQ"), 1 }, { knob ("vco2Wave", "WAVE"), 1 }, { knob ("vco2Level", "LEVEL"), 1 } } },
-            { "FM / SYNC", { { knob ("fmAmount", "1-2 FM"), 1 }, { make<ToggleChip> (state, "hardSync", "SYNC"), 1 } } },
+                            { make<SegmentedControl> (state, "seqPitchMod", juce::StringArray { "1 + 2", "OFF", "2" }, "SEQ PITCH", true), 1.25f } } },
+            { "VCO 1", { { knob ("vco1Freq", "FREQ"), 1 }, { waveKnob[0] = knob ("vco1Wave", "WAVE"), 1 }, { knob ("vco1Level", "LEVEL"), 1 },
+                         { make<LegendCombo> (state, "vco1Bank", "BANK"), 1.25f } } },
+            { "VCO 2", { { knob ("vco2Freq", "FREQ"), 1 }, { waveKnob[1] = knob ("vco2Wave", "WAVE"), 1 }, { knob ("vco2Level", "LEVEL"), 1 },
+                         { make<LegendCombo> (state, "vco2Bank", "BANK"), 1.25f } } },
+            { "FM / SYNC", { { knob ("fmAmount", "1-2 FM"), 1 }, { make<ToggleChip> (state, "hardSync", "SYNC"), 1.25f } } },
             { "MIXER", { { knob ("subLevel", "SUB"), 1 }, { knob ("noiseLevel", "NOISE"), 1 } } },
         };
+
+        for (int v = 0; v < 2; ++v)   // after the attachment, which sets its own text function
+            waveKnob[(size_t) v]->slider.textFromValueFunction = [this, v] (double x)
+                { return WaveBanks::positionName (bankOf (v), (float) x); };
 
         addAndMakeVisible (scope);
         row2 = {

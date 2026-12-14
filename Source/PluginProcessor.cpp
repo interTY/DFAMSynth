@@ -33,6 +33,8 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
     vcaLevelParam = apvts.getRawParameterValue("vcaLevel");
     driveParam = apvts.getRawParameterValue("drive");
     foldParam = apvts.getRawParameterValue("fold");
+    vco1BankParam = apvts.getRawParameterValue("vco1Bank");
+    vco2BankParam = apvts.getRawParameterValue("vco2Bank");
 
     filterDecayParam = apvts.getRawParameterValue("filterDecay");
     filterEnvAmtParam = apvts.getRawParameterValue("filterEnvAmt");
@@ -210,6 +212,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
         juce::ParameterID("vco1Wave", 1), "VCO1 Wave",
         juce::NormalisableRange<float>(0.0f, 1.0f), 0.33f, floatAttr(Fmt::Wave))); // 0=sine, 0.33=tri, 0.66=sq, 1=chaos
 
+    // Wave bank: what the WAVE knob morphs through (CLASSIC = sine > tri > square > chaos)
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID("vco1Bank", 1), "VCO1 Bank",
+        juce::StringArray("CLASSIC", "VOCAL", "DIGITAL", "ORGAN", "NOISE"), 0));
+
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vco1Level", 1), "VCO1 Level",
         juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f, floatAttr(Fmt::Percent)));
@@ -271,6 +278,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vco2Wave", 1), "VCO2 Wave",
         juce::NormalisableRange<float>(0.0f, 1.0f), 0.33f, floatAttr(Fmt::Wave))); // 0=sine, 0.33=tri, 0.66=sq, 1=chaos
+
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID("vco2Bank", 1), "VCO2 Bank",
+        juce::StringArray("CLASSIC", "VOCAL", "DIGITAL", "ORGAN", "NOISE"), 0));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("vco2Level", 1), "VCO2 Level",
@@ -912,6 +923,8 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // Set up oscillators (waveform set per-step in the loop)
     vco1.setFrequency(vco1FreqHz);
     vco1.setWaveformPosition(vco1Wave);  // default, will be overridden per-step
+    vco1.setBank(juce::jlimit(0, WaveBanks::kNumBanks - 1, juce::roundToInt(vco1BankParam->load())));
+    vco2.setBank(juce::jlimit(0, WaveBanks::kNumBanks - 1, juce::roundToInt(vco2BankParam->load())));
     vco2.setFrequency(vco2FreqHz);
     vco2.setWaveformPosition(vco2Wave);  // default, will be overridden per-step
     subOsc.setFrequency(vco1FreqHz * 0.5f);  // 1 octave below VCO1
