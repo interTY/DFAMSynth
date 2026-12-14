@@ -2,6 +2,13 @@
 #include <cmath>
 #include <algorithm>
 
+namespace
+{
+    // Loop gain at RESONANCE = 1. 4.0 is the linear self-oscillation point;
+    // a little above it the saturating input stage sets a stable sine level.
+    constexpr float maxLoopGain = 4.3f;
+}
+
 LadderFilter::LadderFilter()
 {
 }
@@ -15,24 +22,27 @@ void LadderFilter::prepare(double newSampleRate)
 
 void LadderFilter::reset()
 {
-    for (int i = 0; i < 4; ++i)
-    {
-        stage[i] = 0.0f;
-        stageOut[i] = 0.0f;
-    }
-    lastInput = 0.0f;
+    for (auto& st : s)
+        st = 0.0f;
 }
 
 void LadderFilter::setCutoff(float frequencyHz)
 {
-    cutoff = std::clamp(frequencyHz, 20.0f, static_cast<float>(sampleRate * 0.45));
-    updateCoefficients();
+    const float maxHz = static_cast<float>(sampleRate * 0.45);
+    const float hz = std::clamp(frequencyHz, 20.0f, maxHz);
+    if (hz != cutoff)
+    {
+        cutoff = hz;
+        updateCoefficients();
+    }
 }
 
 void LadderFilter::setResonance(float newResonance)
 {
     resonance = std::clamp(newResonance, 0.0f, 1.0f);
-    updateCoefficients();
+    // Gentle taper: most of the knob is "more bite", the last bit rings and
+    // then sings, as on the hardware.
+    k = maxLoopGain * resonance * (0.6f + 0.4f * resonance);
 }
 
 void LadderFilter::setMode(Mode mode)
@@ -42,51 +52,44 @@ void LadderFilter::setMode(Mode mode)
 
 float LadderFilter::process(float input)
 {
-    // Feedback with resonance
-    float feedback = stage[3] * k;
+    // Each TPT one-pole stage: y = G*x + B*s with B = 1 - G.
+    // Cascaded: y4 = G^4 * u + S, where S collects the state contributions.
+    const float B = 1.0f - G;
+    const float G2 = G * G;
+    const float G4 = G2 * G2;
+    const float S = B * (G * G2 * s[0] + G2 * s[1] + G * s[2] + s[3]);
 
-    // Input with feedback subtracted (inverted feedback for ladder topology)
-    float u = input - feedback;
+    // Solve u = x - k * y4 instantly, then saturate the ladder's input
+    // (the differential pair at the bottom of the ladder).
+    const float uLinear = (input - k * S) / (1.0f + k * G4);
+    const float u = std::tanh(uLinear);
 
-    // Soft clip the input to prevent runaway with high resonance
-    u = std::tanh(u);
-
-    // Four cascaded one-pole lowpass filters
-    // Using TPT (topology-preserving transform) style integration
+    // Run the four stages (trapezoidal integrators), keeping each tap.
+    float y[4];
+    float x = u;
     for (int i = 0; i < 4; ++i)
     {
-        float v = (u - stage[i]) * g;
-        float y = v + stage[i];
-        stage[i] = y + v;
-        stageOut[i] = y;
-        u = y;
+        const float v = (x - s[i]) * G;
+        y[i] = v + s[i];
+        s[i] = y[i] + v;
+        x = y[i];
     }
-
-    float lpOutput = stage[3];
 
     if (filterMode == Mode::Highpass)
     {
-        // True 24dB/oct highpass from the ladder's stage taps:
-        // HP4 = x - 4*y1 + 6*y2 - 4*y3 + y4  (binomial expansion of (1 - LP)^4)
-        // The old "input - lowpass" was only a gentle, resonance-smeared shelf.
-        const float x = std::tanh(input - feedback);
-        return x - 4.0f * stageOut[0] + 6.0f * stageOut[1] - 4.0f * stageOut[2] + stageOut[3];
+        // 24 dB/oct highpass from the taps: (1 - LP)^4 expanded. Uses the
+        // same feedback-corrected u, so the resonant peak is shared with LP.
+        return u - 4.0f * y[0] + 6.0f * y[1] - 4.0f * y[2] + y[3];
     }
 
-    // Compensate the ladder's passband loss at high resonance (classic Moog
-    // 'bass suck'), so resonance adds bite instead of thinning the sound
-    return lpOutput * (1.0f + k * 0.5f);
+    // Partly compensate the ladder's passband loss at high resonance
+    // (Moog 'bass suck'), so resonance adds bite instead of thinning out.
+    return y[3] * (1.0f + k * 0.5f);
 }
 
 void LadderFilter::updateCoefficients()
 {
-    // TPT coefficient for one-pole filter
-    // g = tan(pi * fc / fs)
-    float fc = cutoff / static_cast<float>(sampleRate);
-    fc = std::min(fc, 0.45f);  // Limit to below Nyquist
-    g = std::tan(juce::MathConstants<float>::pi * fc);
-    g = g / (1.0f + g);  // Normalize for TPT integration
-
-    // Resonance coefficient (capped at 3.6 to prevent self-oscillation squeaking)
-    k = resonance * 3.6f;
+    const float g = std::tan(juce::MathConstants<float>::pi
+                             * cutoff / static_cast<float>(sampleRate));
+    G = g / (1.0f + g);
 }
