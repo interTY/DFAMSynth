@@ -1,4 +1,5 @@
 #include "Randomizer.h"
+#include "LaneTargets.h"
 
 namespace
 {
@@ -108,6 +109,57 @@ namespace
     }
 }
 
+namespace
+{
+    // Free lanes: clear all five, then give 0-2 of them (30 / 45 / 25 %) a target
+    // from a curated, musical set with moderate steps (+/-30 %). waveSteps, if
+    // given, are used when VCO1 WAVE is rolled (per-hit timbre of a beat).
+    // Returns the auto-randomize keys of the lanes that got a target.
+    juce::StringArray rollFreeLanes (Writer& w, const float* waveSteps)
+    {
+        static const char* subset[] = { "filterCutoff", "filterRes", "resoDecay", "resoTone", "resoMix", "delayMix",
+                                        "delayFeedback", "fmAmount", "vco2Freq", "noiseLevel", "vco1Wave", "ringModFreq" };
+        constexpr int subsetSize = (int) (sizeof (subset) / sizeof (subset[0]));
+        for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
+        {
+            w.set (LaneTargets::targetParamId (l), 0.0f);
+            w.set (LaneTargets::glideParamId (l), 0.0f);
+            for (int i = 0; i < 8; ++i)
+                w.set (LaneTargets::stepParamId (l, i), 0.0f);
+        }
+
+        const float r = w.rng.nextFloat();
+        const int n = r < 0.30f ? 0 : (r < 0.75f ? 1 : 2);
+        juce::Array<int> lanes, targets;
+        while (lanes.size() < n)
+        {
+            const int l = w.rng.nextInt (LaneTargets::kNumFreeLanes);
+            if (! lanes.contains (l)) lanes.add (l);
+        }
+        while (targets.size() < n)
+        {
+            const int t = w.rng.nextInt (subsetSize);
+            if (! targets.contains (t)) targets.add (t);
+        }
+
+        juce::StringArray keys;
+        for (int k = 0; k < n; ++k)
+        {
+            const int l = lanes[k];
+            const juce::String id (subset[targets[k]]);
+            w.set (LaneTargets::targetParamId (l), (float) LaneTargets::indexOf (id));
+            for (int i = 0; i < 8; ++i)
+            {
+                const float v = (waveSteps != nullptr && id == "vco1Wave") ? waveSteps[i] : w.range (-0.3f, 0.3f);
+                w.set (LaneTargets::stepParamId (l, i), juce::jlimit (-0.3f, 0.3f, v));
+            }
+            w.set (LaneTargets::glideParamId (l), w.chance (0.5f) ? w.range (0.2f, 0.8f) : 0.0f);
+            keys.add ("lane" + juce::String (l + 1));
+        }
+        return keys;
+    }
+}
+
 void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
 {
     Writer w { state, rng };
@@ -139,6 +191,7 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
     const bool ring = w.chance (style.ringChance);
 
     bool hatAlt = false;
+    float waveSteps[8] = {};
     for (int i = 0; i < 8; ++i)
     {
         float pitch = hatPitch, vel = 0.0f, pan = 0.0f, wave = 0.5f;
@@ -167,7 +220,7 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
         w.step ("seqPitch", i, pitch);
         w.step ("seqVel", i, vel);
         w.step ("seqPan", i, pan);
-        w.step ("lane1_", i, (wave - 0.5f) * 0.5f);   // lane 1 defaults to VCO1 wave
+        waveSteps[i] = (wave - 0.5f) * 0.5f;   // used if a free lane rolls VCO1 WAVE
         // Karplus-Strong tuned an octave above each hit: pitched, ringing tails
     }
 
@@ -243,7 +296,8 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
 
     // ---- Keep it moving: 1-2 timbre lanes mutate on their own (never pitch or
     // velocity, so the rhythm and the drum roles stay intact)
-    juce::StringArray evolving { "lane1", "pan" };
+    juce::StringArray evolving { "pan" };
+    evolving.addArray (rollFreeLanes (w, waveSteps));
     const int numEvolving = 1 + rng.nextInt (2);
     for (int n = 0; n < numEvolving && evolving.size() > 0; ++n)
     {
@@ -329,8 +383,6 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
         w.step ("seqPitch", i, juce::jlimit (-24.0f, 24.0f, pitch));
         w.step ("seqVel", i, vel);
         w.step ("seqPan", i, w.range (-0.08f, 0.08f));
-        w.step ("lane1_", i, (w.range (0.4f, 0.62f) - 0.5f) * 0.5f);
-        w.step ("lane2_", i, 0.0f);
     }
 
     // ---- Voice: fat, resonant, driven
@@ -385,8 +437,9 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     w.set ("delayMix", echo ? w.range (0.14f, 0.24f) : 0.0f);
     w.set ("delayFeedback", w.range (0.3f, 0.45f));
     w.set ("delayFilter", w.range (1800.0f, 4000.0f));
-    for (int i = 0; i < 8; ++i)
     w.set ("reverbDecay", w.range (0.2f, 0.5f));
     w.set ("reverbFilter", w.range (2500.0f, 6000.0f));
     w.set ("reverbMix", w.range (0.0f, 0.1f));
+
+    rollFreeLanes (w, nullptr);
 }

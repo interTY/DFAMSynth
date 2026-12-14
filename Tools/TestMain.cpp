@@ -828,6 +828,61 @@ static void laneAssign()
     if (ed != nullptr) ed->setSize (ed->getWidth(), ed->getHeight());
 }
 
+// ---- Free lanes: Task 5 (Random Beat / Groove) -----------------------------
+
+static void checkLaneRolls (bool beat, int seeds, int (&counts)[3], int& rendered)
+{
+    static const juce::StringArray subset { "filterCutoff", "filterRes", "resoDecay", "resoTone", "resoMix", "delayMix",
+                                            "delayFeedback", "fmAmount", "vco2Freq", "noiseLevel", "vco1Wave", "ringModFreq" };
+    for (int seed = 1; seed <= seeds; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        for (int l = 0; l < 5; ++l) setLane (p, l, "filterCutoff", { 0.9f });
+        juce::Random rng (seed);
+        if (beat) Randomizer::randomizeBeat (p.getAPVTS(), rng);
+        else      Randomizer::randomizeGroove (p.getAPVTS(), rng);
+        int n = 0;
+        juce::Array<int> used;
+        for (int l = 0; l < 5; ++l)
+        {
+            const int t = (int) getParam (p, LaneTargets::targetParamId (l).toRawUTF8());
+            float maxAbs = 0;
+            for (int s = 0; s < 8; ++s) maxAbs = std::max (maxAbs, std::abs (getParam (p, LaneTargets::stepParamId (l, s).toRawUTF8())));
+            if (t == 0)
+            {
+                CHECK (maxAbs == 0.0f, "%s seed %d: lane %d has no target but steps up to %g", beat ? "beat" : "groove", seed, l + 1, maxAbs);
+                continue;
+            }
+            ++n;
+            CHECK (! used.contains (t), "%s seed %d: target %d used twice", beat ? "beat" : "groove", seed, t);
+            used.add (t);
+            CHECK (subset.contains (LaneTargets::table[(size_t) t].paramId), "%s seed %d: target %s not in the curated set",
+                   beat ? "beat" : "groove", seed, LaneTargets::table[(size_t) t].paramId);
+            CHECK (maxAbs <= 0.3001f, "%s seed %d: lane %d steps up to %g", beat ? "beat" : "groove", seed, l + 1, maxAbs);
+        }
+        CHECK (n <= 2, "%s seed %d: %d lanes have targets", beat ? "beat" : "groove", seed, n);
+        ++counts[juce::jlimit (0, 2, n)];
+        if (rendered < 10 && n > 0)
+        {
+            ++rendered;
+            setParam (p, "seqRun", 1.0f);
+            const auto y = renderProc (p, 2.0);
+            float peak;
+            CHECK (allFiniteAndBelow (y, 1.5f, peak), "%s seed %d: peak %g", beat ? "beat" : "groove", seed, peak);
+        }
+    }
+}
+
+static void randomBeatLanes()
+{
+    int beat[3] = {}, groove[3] = {}, rendered = 0;
+    checkLaneRolls (true, 200, beat, rendered);
+    checkLaneRolls (false, 50, groove, rendered);
+    for (int k = 0; k < 3; ++k)
+        CHECK (beat[k] >= 20, "Random Beat: %d targets in %d of 200 rolls, want >= 20", k, beat[k]);
+    CHECK (groove[0] > 0 && groove[1] + groove[2] > 0, "Random Groove: rolls %d/%d/%d", groove[0], groove[1], groove[2]);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -864,6 +919,7 @@ static const Test tests[] = {
     { "laneHoldsWhenStopped", laneHoldsWhenStopped },
     { "pitchGlideNotExtreme", pitchGlideNotExtreme },
     { "laneAssign", laneAssign },
+    { "randomBeatLanes", randomBeatLanes },
 };
 
 int main (int argc, char* argv[])
