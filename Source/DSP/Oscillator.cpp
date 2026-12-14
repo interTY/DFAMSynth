@@ -1,4 +1,5 @@
 #include "Oscillator.h"
+#include "WaveBanks.h"
 #include <cmath>
 
 namespace
@@ -82,6 +83,7 @@ namespace
 Oscillator::Oscillator()
 {
     chaosTables();  // build the shared tables up front, not on the audio thread
+    WaveBanks::warmUp();
     updateWeights();
 }
 
@@ -91,6 +93,10 @@ void Oscillator::prepare(double newSampleRate)
     phase = 0.0;
     carry = 0.0f;
     lastWrapTau = -1.0f;
+    fadeStep = static_cast<float>(1.0 / (0.010 * sampleRate));
+    fade = 1.0f;
+    prevBank = bank;
+    classicGain = bank == WaveBanks::Classic ? 1.0f : 0.0f;
     updatePhaseIncrement();
 }
 
@@ -108,6 +114,15 @@ void Oscillator::setWaveformPosition(float position)
         waveformPosition = p;
         updateWeights();
     }
+}
+
+void Oscillator::setBank(int newBank)
+{
+    const int b = std::clamp(newBank, 0, WaveBanks::kNumBanks - 1);
+    if (b == bank) return;
+    prevBank = bank;   // (a switch mid-fade starts from the bank fading in)
+    bank = b;
+    fade = 0.0f;
 }
 
 void Oscillator::updatePhaseIncrement()
@@ -165,10 +180,18 @@ float Oscillator::chaosShape(double phase)
 float Oscillator::shapeAt(double p) const
 {
     float v = 0.0f;
-    if (wSine > 0.0f)   v += wSine * sine(p);
-    if (wTri > 0.0f)    v += wTri * triangle(p);
-    if (wSquare > 0.0f) v += wSquare * square(p);
-    if (wChaos > 0.0f)  v += wChaos * chaos(p);
+    if (classicGain > 0.0f)
+    {
+        if (wSine > 0.0f)   v += wSine * sine(p);
+        if (wTri > 0.0f)    v += wTri * triangle(p);
+        if (wSquare > 0.0f) v += wSquare * square(p);
+        if (wChaos > 0.0f)  v += wChaos * chaos(p);
+        v *= classicGain;
+    }
+    if (bank != WaveBanks::Classic)
+        v += fade * WaveBanks::read(bank, waveformPosition, p, currentInc);
+    if (fade < 1.0f && prevBank != WaveBanks::Classic)
+        v += (1.0f - fade) * WaveBanks::read(prevBank, waveformPosition, p, currentInc);
     return v;
 }
 
@@ -199,7 +222,8 @@ void Oscillator::naturalEvents(float& out, double p, double dp, float tau0, doub
 {
     const double speed = std::abs(inc);
     // Triangle slope is +4/-4 per cycle: corners change slope by 8 per cycle
-    const float corner = 8.0f * static_cast<float>(speed) * wTri;  // per-sample slope change
+    const float corner = 8.0f * static_cast<float>(speed) * wTri * classicGain;  // per-sample slope change
+    const float sq = wSquare * classicGain;   // square steps (CLASSIC share only)
 
     if (dp >= 0.0)
     {
@@ -207,14 +231,14 @@ void Oscillator::naturalEvents(float& out, double p, double dp, float tau0, doub
         if (p < 0.5 && p + dp >= 0.5)
         {
             const float tau = tau0 + static_cast<float>((0.5 - p) / speed);
-            addDiscontinuity(out, tau, -2.0f * wSquare, -corner);
+            addDiscontinuity(out, tau, -2.0f * sq, -corner);
         }
         // Wrap: square rises (+2), triangle trough (slope +8)
         // (chaos tables are already band-limited)
         if (p + dp >= 1.0)
         {
             const float tau = tau0 + static_cast<float>((1.0 - p) / speed);
-            addDiscontinuity(out, tau, 2.0f * wSquare, corner);
+            addDiscontinuity(out, tau, 2.0f * sq, corner);
             lastWrapTau = tau;
         }
     }
@@ -224,12 +248,12 @@ void Oscillator::naturalEvents(float& out, double p, double dp, float tau0, doub
         if (p >= 0.5 && p + dp < 0.5)
         {
             const float tau = tau0 + static_cast<float>((p - 0.5) / speed);
-            addDiscontinuity(out, tau, 2.0f * wSquare, -corner);
+            addDiscontinuity(out, tau, 2.0f * sq, -corner);
         }
         if (p + dp < 0.0)
         {
             const float tau = tau0 + static_cast<float>(p / speed);
-            addDiscontinuity(out, tau, -2.0f * wSquare, corner);
+            addDiscontinuity(out, tau, -2.0f * sq, corner);
             lastWrapTau = tau;
         }
     }
@@ -244,6 +268,11 @@ float Oscillator::processWithPitchMod(float pitchModSemitones, float syncTau, do
     if (std::abs(inc) < 1.0e-9)
         inc = 1.0e-9;
     currentInc = inc;
+
+    // Bank crossfade: advance, then the CLASSIC share for this sample
+    if (fade < 1.0f) fade = std::min(1.0f, fade + fadeStep);
+    classicGain = (bank == WaveBanks::Classic ? fade : 0.0f)
+                + (fade < 1.0f && prevBank == WaveBanks::Classic ? 1.0f - fade : 0.0f);
 
     float out = shapeAt(phase) + carry;
     carry = 0.0f;

@@ -1841,6 +1841,84 @@ static void positionNames()
         CHECK (got == want, "positionName: got %s want %s", got.toRawUTF8(), want.toRawUTF8());
 }
 
+// ---- FOLD + wave banks: Task 4 (oscillator banks) ----------------------------
+
+// Slave oscillator synced to and frequency-modulated by a 100 Hz master
+static std::vector<float> syncedRun (Oscillator& slave, int n)
+{
+    Oscillator master;
+    master.prepare (kFs);
+    master.setFrequency (100.0f);
+    master.setWaveformPosition (0.0f);
+    std::vector<float> y ((size_t) n);
+    for (auto& v : y)
+    {
+        const float m = master.processWithPitchMod (0.0f);
+        const double fm = m * 0.5 * master.getCurrentIncrement();
+        v = slave.processWithPitchMod (0.0f, master.getLastWrapTau(), fm);
+    }
+    return y;
+}
+
+static void classicBankUnchanged()
+{
+    Oscillator a, b;
+    for (auto* o : { &a, &b }) { o->prepare (kFs); o->setFrequency (230.0f); o->setWaveformPosition (0.6f); }
+    b.setBank (WaveBanks::Digital);
+    for (int i = 0; i < 2000; ++i) b.processWithPitchMod (0.0f);
+    b.setBank (WaveBanks::Classic);
+    for (int i = 0; i < 2000; ++i) b.processWithPitchMod (0.0f);
+    for (auto* o : { &a, &b }) o->prepare (kFs);
+    const auto ya = syncedRun (a, (int) kFs), yb = syncedRun (b, (int) kFs);
+    size_t diff = 0;
+    for (size_t i = 0; i < ya.size(); ++i) diff += ya[i] != yb[i];
+    CHECK (diff == 0, "CLASSIC after a bank trip: %zu of %zu samples differ", diff, ya.size());
+}
+
+static float maxStep (const std::vector<float>& y)
+{
+    float m = 0.0f;
+    for (size_t i = 1; i < y.size(); ++i) m = std::max (m, std::abs (y[i] - y[i - 1]));
+    return m;
+}
+
+static void bankSwitchNoClick()
+{
+    float steady = 0.0f;
+    for (int b = 0; b < WaveBanks::kNumBanks; ++b)
+    {
+        Oscillator o; o.prepare (kFs); o.setFrequency (110.0f); o.setWaveformPosition (0.2f); o.setBank (b);
+        for (int i = 0; i < 2000; ++i) o.processWithPitchMod (0.0f);   // past any fade
+        std::vector<float> y (20000);
+        for (auto& v : y) v = o.processWithPitchMod (0.0f);
+        steady = std::max (steady, maxStep (y));
+    }
+    Oscillator o; o.prepare (kFs); o.setFrequency (110.0f); o.setWaveformPosition (0.2f);
+    std::vector<float> y;
+    for (int b : { 1, 2, 3, 4, 0, 2, 0 })
+    {
+        o.setBank (b);
+        for (int i = 0; i < 2000; ++i) y.push_back (o.processWithPitchMod (0.0f));
+    }
+    const float sw = maxStep (y);
+    std::printf ("    max step: steady %.3f, switching %.3f\n", steady, sw);
+    CHECK (sw <= 1.2f * steady, "bank switching jumps %.3f (steady %.3f)", sw, steady);
+}
+
+static void bankSyncFm()
+{
+    Oscillator o; o.prepare (kFs); o.setFrequency (230.0f); o.setWaveformPosition (0.5f); o.setBank (WaveBanks::Digital);
+    const auto y = syncedRun (o, (int) kFs);
+    float peak;
+    CHECK (allFiniteAndBelow (y, 2.0f, peak), "DIGITAL synced + FM: peak %g", peak);
+    // the master's 100 Hz period (480 samples) must hold
+    const auto s = slice (y, 0.2, 0.9);
+    double c = 0, e0 = 0, e1 = 0;
+    for (size_t i = 0; i + 480 < s.size(); ++i) { c += (double) s[i] * s[i + 480]; e0 += (double) s[i] * s[i]; e1 += (double) s[i + 480] * s[i + 480]; }
+    const double r = c / std::sqrt (std::max (e0 * e1, 1e-30));
+    CHECK (r > 0.5, "DIGITAL synced: period correlation %.2f", r);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -1923,6 +2001,9 @@ static const Test tests[] = {
     { "bankNoAlias", bankNoAlias },
     { "bankFramesBounded", bankFramesBounded },
     { "positionNames", positionNames },
+    { "classicBankUnchanged", classicBankUnchanged },
+    { "bankSwitchNoClick", bankSwitchNoClick },
+    { "bankSyncFm", bankSyncFm },
 };
 
 int main (int argc, char* argv[])
