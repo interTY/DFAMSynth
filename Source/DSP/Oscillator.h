@@ -21,7 +21,8 @@ public:
     // (in the CLASSIC bank; other banks morph across their own frames)
     void setWaveformPosition(float position);
 
-    // Wave bank (WaveBanks::Bank). A change crossfades over 10 ms (no click).
+    // Wave bank (WaveBanks::Bank). A change crossfades over 10 ms (no click);
+    // a change during a crossfade waits until it is done.
     void setBank(int bank);
 
     // Render one sample with pitch modulation (semitones).
@@ -57,11 +58,12 @@ private:
     float wSine = 1.0f, wTri = 0.0f, wSquare = 0.0f, wChaos = 0.0f;
 
     // Wave bank and the crossfade from the previous one
-    int bank = 0, prevBank = 0;
+    int bank = 0, prevBank = 0, requestedBank = 0;
     float fade = 1.0f, fadeStep = 1.0f;   // fade: share of the current bank (1 = done)
     float classicGain = 1.0f;              // share of the CLASSIC shapes this sample
 
     void updatePhaseIncrement();
+    void startPendingBankFade();
     void updateWeights();
     float shapeAt(double p) const;  // naive morphed waveform at phase p
     static float sine(double p);

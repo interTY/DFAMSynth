@@ -32,14 +32,16 @@ void Wavefolder::prepare (double newSampleRate)
     sampleRate = newSampleRate;
     smooth = 1.0f - std::exp (-1.0f / (0.010f * (float) sampleRate));
     release = std::exp (-1.0f / (0.100f * (float) sampleRate));
+    mixStep = (float) (1.0 / (0.010 * sampleRate));
 
     // Kaiser-windowed sinc lowpass at the oversampled rate: passes the audio
     // band, stops above the base-rate Nyquist (cutoff 0.45 of base rate).
     const double cutoff = 0.45 / factor;   // in cycles per oversampled sample
     const double beta = 9.0;
-    const double mid = 0.5 * (taps - 1);
+    const double mid = 0.5 * (firLen - 1);
     double sum = 0.0;
-    for (int n = 0; n < taps; ++n)
+    fir.fill (0.0f);
+    for (int n = 0; n < firLen; ++n)
     {
         const double t = n - mid;
         const double sinc = t == 0.0 ? 2.0 * cutoff : std::sin (2.0 * pi * cutoff * t) / (pi * t);
@@ -52,14 +54,24 @@ void Wavefolder::prepare (double newSampleRate)
     reset();
 }
 
+void Wavefolder::clearHistory()
+{
+    env = 0.0f;
+    prevU = 0.0f;
+    prevGAmount = -1.0f;
+    upHist.fill (0.0f);
+    downHist.fill (0.0f);
+    levelHist.fill (0.0f);
+    upPos = downPos = levelPos = 0;
+}
+
 void Wavefolder::reset()
 {
     amount = target;
-    env = 0.0f;
-    prevU = 0.0f;
-    upHist.fill (0.0f);
-    downHist.fill (0.0f);
-    upPos = downPos = 0;
+    active = target > 0.0f;
+    mix = active ? 1.0f : 0.0f;
+    primed = active ? latency + 1 : 0;
+    clearHistory();
 }
 
 void Wavefolder::setAmount (float amount01)
@@ -84,13 +96,17 @@ double Wavefolder::antiderivative (double u, float a)
 float Wavefolder::foldOne (float u)
 {
     // First-order ADAA, in double: the antiderivative difference cancels badly in float
+    const double g = antiderivative (u, amount);
+    if (prevGAmount != amount) prevG = antiderivative (prevU, amount);   // amount moved: re-evaluate
     float y;
     const double du = (double) u - (double) prevU;
     if (std::abs (du) < 1.0e-6)
         y = shape (0.5f * (u + prevU), amount);
     else
-        y = (float) ((antiderivative (u, amount) - antiderivative (prevU, amount)) / du);
+        y = (float) ((g - prevG) / du);
     prevU = u;
+    prevG = g;
+    prevGAmount = amount;
     return y;
 }
 
@@ -98,10 +114,14 @@ float Wavefolder::process (float x)
 {
     amount += (target - amount) * smooth;
     if (std::abs (amount - target) < 1.0e-6f) amount = target;
-    if (amount <= 0.0f)
+
+    if (! active)
     {
-        if (env != 0.0f || prevU != 0.0f) reset();   // bypass is exact; start clean next time
-        return x;
+        if (target <= 0.0f) return x;   // exact bypass
+        active = true;                  // start the folded path; fade in once it has filled
+        primed = 0;
+        mix = 0.0f;
+        clearHistory();
     }
 
     // Peak follower: instant attack, ~100 ms release
@@ -110,10 +130,8 @@ float Wavefolder::process (float x)
     const float level = std::max (env, envFloor);
 
     // Upsample (zero-stuffed polyphase FIR), fold, downsample (FIR, keep one of four)
-    constexpr int upTaps = taps / factor;
     upPos = (upPos + upTaps - 1) % upTaps;
     upHist[(size_t) upPos] = x / level;
-    float out = 0.0f;
     for (int ph = 0; ph < factor; ++ph)
     {
         float u = 0.0f;
@@ -124,10 +142,31 @@ float Wavefolder::process (float x)
         downPos = (downPos + taps - 1) % taps;
         downHist[(size_t) downPos] = foldOne (u);
     }
+    float folded = 0.0f;
     for (int j = 0; j < taps; ++j)
-        out += fir[(size_t) j] * downHist[(size_t) ((downPos + j) % taps)];
+        folded += fir[(size_t) j] * downHist[(size_t) ((downPos + j) % taps)];
 
-    // Fade in from the dry signal while the fold turns on (the filters add latency)
-    const float wet = std::min (1.0f, amount * 20.0f);
-    return x + (out * level - x) * wet;
+    // Rescale with the level of the same (delayed) moment
+    const float delayedLevel = levelHist[(size_t) levelPos];
+    levelHist[(size_t) levelPos] = level;
+    levelPos = (levelPos + 1) % latency;
+    const float wet = folded * delayedLevel;
+
+    // Crossfade dry <-> folded path over 10 ms: in once the path has filled,
+    // out when the fold is turned off; then back to the exact bypass
+    if (primed <= latency) ++primed;
+    if (target > 0.0f)
+    {
+        if (primed > latency) mix = std::min (1.0f, mix + mixStep);
+    }
+    else
+    {
+        mix = std::max (0.0f, mix - mixStep);
+        if (mix <= 0.0f)
+        {
+            active = false;
+            return x;
+        }
+    }
+    return x + (wet - x) * mix;
 }

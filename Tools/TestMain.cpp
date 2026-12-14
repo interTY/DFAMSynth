@@ -2043,6 +2043,76 @@ static void sineRecipesKeepClassic()
     CHECK (boom > 10 && sub > 10, "too few BOOM (%d) / SUB (%d) rolls", boom, sub);
 }
 
+// ---- FOLD + wave banks: final review fixes -----------------------------------
+
+static std::vector<float> foldSwitchRun (std::initializer_list<std::pair<int, float>> changes, int n, double hz = 110.0)
+{
+    Wavefolder f; f.prepare (kFs);
+    const auto x = sineWave (hz, 0.8f, (double) n / kFs + 0.01);
+    std::vector<float> y ((size_t) n);
+    for (int i = 0; i < n; ++i)
+    {
+        for (auto& [at, a] : changes) if (i == at) f.setAmount (a);
+        y[(size_t) i] = f.process (x[(size_t) i]);
+    }
+    return y;
+}
+
+static void foldTurnOnOffNoClick()
+{
+    const float steady = std::max (maxStep (slice (foldSwitchRun ({ { 0, 1.0f } }, 48000), 0.5, 0.99)),
+                                   maxStep (slice (foldSwitchRun ({}, 48000), 0.5, 0.99)));
+    const auto y = foldSwitchRun ({ { 4800, 1.0f }, { 24000, 0.0f }, { 36000, 0.6f } }, 48000);
+    const float sw = maxStep (y);
+    std::printf ("    max step: steady %.3f, switching %.3f\n", steady, sw);
+    CHECK (sw <= 1.2f * steady, "fold on/off jumps %.3f (steady %.3f)", sw, steady);
+}
+
+static void foldLowAmountNoNotch()
+{
+    for (double hz : { 503.0, 1509.0 })
+    {
+        const auto x = sineWave (hz, 0.8f, 1.0);
+        const auto y = foldRun (x, 0.025f);
+        const double d = db (magAt (y, hz) / magAt (std::vector<float> (x.begin() + (long) (0.1 * kFs), x.end()), hz));
+        CHECK (d > -3.0, "fold 0.025 at %.0f Hz: %+.1f dB", hz, d);
+    }
+}
+
+static void bankDoubleSwitchNoClick()
+{
+    float steady = 0.0f;
+    for (int b : { 0, 2, 4 })
+    {
+        Oscillator o; o.prepare (kFs); o.setFrequency (110.0f); o.setWaveformPosition (0.2f); o.setBank (b);
+        for (int i = 0; i < 2000; ++i) o.processWithPitchMod (0.0f);
+        std::vector<float> y (20000);
+        for (auto& v : y) v = o.processWithPitchMod (0.0f);
+        steady = std::max (steady, maxStep (y));
+    }
+    Oscillator o; o.prepare (kFs); o.setFrequency (110.0f); o.setWaveformPosition (0.2f);
+    std::vector<float> y;
+    for (int rep = 0; rep < 20; ++rep)
+        for (int b : { 2, 4, 0 })
+        {
+            o.setBank (b);
+            for (int i = 0; i < 97 + rep * 13; ++i) y.push_back (o.processWithPitchMod (0.0f));   // mid-fade switches
+        }
+    const float sw = maxStep (y);
+    std::printf ("    max step: steady %.3f, fast switching %.3f\n", steady, sw);
+    CHECK (sw <= 1.2f * steady, "fast bank switching jumps %.3f (steady %.3f)", sw, steady);
+}
+
+static void waveHostTextNotClassicNames()
+{
+    DFAMSynthAudioProcessor p;
+    auto* prm = p.getAPVTS().getParameter ("vco1Wave");
+    const auto t = prm != nullptr ? prm->getText (0.5f, 32) : juce::String();
+    CHECK (t == "50%", "host text for vco1Wave 0.5: %s (the host cannot know the bank)", t.toRawUTF8());
+    const float back = prm != nullptr ? prm->getValueForText ("25%") : -1.0f;
+    CHECK (std::abs (back - 0.25f) < 1e-4f, "host typed 25%% -> %g, want 0.25", back);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -2133,6 +2203,10 @@ static const Test tests[] = {
     { "bankSwitchInSynthNoClick", bankSwitchInSynthNoClick },
     { "randomRollsBanks", randomRollsBanks },
     { "sineRecipesKeepClassic", sineRecipesKeepClassic },
+    { "foldTurnOnOffNoClick", foldTurnOnOffNoClick },
+    { "foldLowAmountNoNotch", foldLowAmountNoNotch },
+    { "bankDoubleSwitchNoClick", bankDoubleSwitchNoClick },
+    { "waveHostTextNotClassicNames", waveHostTextNotClassicNames },
 };
 
 int main (int argc, char* argv[])

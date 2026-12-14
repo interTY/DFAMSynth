@@ -156,7 +156,9 @@ namespace
                 const int pc = juce::roundToInt(std::abs(v) * 100.0f);
                 return pc == 0 ? juce::String("C") : (v < 0 ? "L" : "R") + juce::String(pc);
             }
-            case Fmt::Wave:    return WaveBanks::positionName(WaveBanks::Classic, v);   // the editor shows other banks' names
+            // The host cannot know the VCO's bank: plain position. The editor's
+            // WAVE knob names it per bank ("Tri>Square", "A>E", "REED" ...).
+            case Fmt::Wave:    return juce::String(juce::roundToInt(v * 100.0f)) + "%";
         }
         return juce::String(v);
     }
@@ -171,7 +173,7 @@ namespace
             return 0.0f;
         }
         float v = t.getFloatValue();
-        if (f == Fmt::Percent || f == Fmt::Bipolar) return v / 100.0f;
+        if (f == Fmt::Percent || f == Fmt::Bipolar || f == Fmt::Wave) return v / 100.0f;
         if ((f == Fmt::Hz || f == Fmt::HzFine) && t.containsIgnoreCase("k")) return v * 1000.0f;
         if (f == Fmt::Ms && t.endsWithIgnoreCase(" s")) return v * 1000.0f;
         if (f == Fmt::Seconds && t.containsIgnoreCase("ms")) return v / 1000.0f;

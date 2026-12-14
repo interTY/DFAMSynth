@@ -95,6 +95,7 @@ void Oscillator::prepare(double newSampleRate)
     lastWrapTau = -1.0f;
     fadeStep = static_cast<float>(1.0 / (0.010 * sampleRate));
     fade = 1.0f;
+    bank = requestedBank;
     prevBank = bank;
     classicGain = bank == WaveBanks::Classic ? 1.0f : 0.0f;
     updatePhaseIncrement();
@@ -118,10 +119,15 @@ void Oscillator::setWaveformPosition(float position)
 
 void Oscillator::setBank(int newBank)
 {
-    const int b = std::clamp(newBank, 0, WaveBanks::kNumBanks - 1);
-    if (b == bank) return;
-    prevBank = bank;   // (a switch mid-fade starts from the bank fading in)
-    bank = b;
+    requestedBank = std::clamp(newBank, 0, WaveBanks::kNumBanks - 1);
+    startPendingBankFade();
+}
+
+void Oscillator::startPendingBankFade()
+{
+    if (fade < 1.0f || requestedBank == bank) return;   // mid-fade: wait for it to finish
+    prevBank = bank;
+    bank = requestedBank;
     fade = 0.0f;
 }
 
@@ -271,6 +277,7 @@ float Oscillator::processWithPitchMod(float pitchModSemitones, float syncTau, do
 
     // Bank crossfade: advance, then the CLASSIC share for this sample
     if (fade < 1.0f) fade = std::min(1.0f, fade + fadeStep);
+    else if (requestedBank != bank) startPendingBankFade();
     classicGain = (bank == WaveBanks::Classic ? fade : 0.0f)
                 + (fade < 1.0f && prevBank == WaveBanks::Classic ? 1.0f - fade : 0.0f);
 
