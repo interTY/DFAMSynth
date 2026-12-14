@@ -4,6 +4,7 @@
 #include <JuceHeader.h>
 #include "DSP/Resonator.h"
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 #include <random>
@@ -201,6 +202,113 @@ static void trackClamp()
     CHECK (allFiniteAndBelow (y, 8.0f, peak), "Glass at 8 kHz: peak %g", peak);
 }
 
+// ---- Task 2: comb models, switching, levels --------------------------------
+
+static void combFundamental()
+{
+    for (RM m : { RM::String, RM::Tube })
+        for (float f : { 110.0f, 440.0f, 1760.0f })
+        {
+            auto r = make (m, f);
+            const auto y = impulse (r, (int) kFs);
+            const double p = peakIn (y, 0.5 * f, 1.5 * f);
+            CHECK (std::abs (p / f - 1.0) < 0.01, "%s %.0f Hz: peak at %.1f Hz", modelName (m), f, p);
+        }
+}
+
+static void tubeOddHarmonics()
+{
+    const float f = 220.0f;
+    auto r = make (RM::Tube, f);
+    const auto y = impulse (r, (int) kFs);
+    const double even = magAt (y, 2 * f), odd = magAt (y, 3 * f);
+    CHECK (db (even / odd) < -20.0, "Tube: 2f is %.1f dB relative to 3f", db (even / odd));
+}
+
+// A string has its partials at integer multiples: 2f and 3f present and in tune
+static void stringHarmonics()
+{
+    const float f = 220.0f;
+    auto r = make (RM::String, f);
+    const auto y = impulse (r, (int) kFs);
+    for (int h : { 2, 3 })
+    {
+        const double p = peakIn (y, (h - 0.3) * f, (h + 0.3) * f);
+        CHECK (std::abs (p / (h * f) - 1.0) < 0.01, "String: partial %d at %.1f Hz, want %.1f", h, p, h * f);
+        const double rel = db (magAt (y, h * f) / magAt (y, f));
+        CHECK (rel > -15.0, "String: partial %d is %.1f dB below the fundamental", h, rel);
+    }
+}
+
+static void stabilityComb()
+{
+    for (RM m : { RM::String, RM::Tube }) stabilitySweep (m);
+}
+
+// 10 ms decaying noise bursts every 250 ms, like drum hits
+static std::vector<float> bursts (int n)
+{
+    std::mt19937 rng (7);
+    std::uniform_real_distribution<float> uni (-1.0f, 1.0f);
+    std::vector<float> x ((size_t) n);
+    const int period = (int) (0.25 * kFs), len = (int) (0.01 * kFs);
+    for (int i = 0; i < n; ++i)
+    {
+        const int k = i % period;
+        x[(size_t) i] = k < len ? uni (rng) * std::exp (-5.0f * (float) k / (float) len) : 0.0f;
+    }
+    return x;
+}
+
+static double rms (const std::vector<float>& y)
+{
+    double s = 0;
+    for (float v : y) s += (double) v * v;
+    return std::sqrt (s / (double) y.size());
+}
+
+static void levelMatch()
+{
+    const auto x = bursts ((int) (4 * kFs));
+    const double inRms = rms (x);
+    std::vector<double> lv;
+    for (int mi = 0; mi < 6; ++mi)
+    {
+        auto r = make ((RM) mi, 440.0f);
+        lv.push_back (db (rms (run (r, (int) x.size(), [&] (int i) { return x[(size_t) i]; })) / inRms));
+    }
+    auto sorted = lv;
+    std::sort (sorted.begin(), sorted.end());
+    const double median = 0.5 * (sorted[2] + sorted[3]);
+    for (int mi = 0; mi < 6; ++mi)
+    {
+        std::printf ("    %s: %+.1f dB re input\n", modelName ((RM) mi), lv[(size_t) mi]);
+        CHECK (std::abs (lv[(size_t) mi] - median) <= 6.0, "%s is %.1f dB from the median", modelName ((RM) mi), lv[(size_t) mi] - median);
+    }
+    CHECK (std::abs (median) <= 6.0, "median wet level %.1f dB re input (want within 6 dB)", median);
+}
+
+static void modelSwitchWhileRinging()
+{
+    std::mt19937 rng (5);
+    std::uniform_real_distribution<float> uni (-0.1f, 0.1f);
+    auto r = make (RM::Metal, 330.0f, 2.0f);
+    const int step = (int) (0.1 * kFs);
+    std::vector<float> y;
+    int next = 1;
+    for (int i = 0; i < (int) (0.5 * kFs) + 6 * step; ++i)
+    {
+        if (i >= (int) (0.5 * kFs) && (i - (int) (0.5 * kFs)) % step == 0)
+            r.setModel ((RM) (next++ % 6));
+        y.push_back (r.process (uni (rng)));
+    }
+    float peak;
+    CHECK (allFiniteAndBelow (y, 8.0f, peak), "switching: peak %g", peak);
+    float maxJump = 0;
+    for (size_t i = 1; i < y.size(); ++i) maxJump = std::max (maxJump, std::abs (y[i] - y[i - 1]));
+    CHECK (maxJump <= 0.5f, "switching: largest sample-to-sample jump %.3f", maxJump);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -210,6 +318,12 @@ static const Test tests[] = {
     { "structureHarmonic", structureHarmonic },
     { "stabilityModal", stabilityModal },
     { "trackClamp", trackClamp },
+    { "combFundamental", combFundamental },
+    { "tubeOddHarmonics", tubeOddHarmonics },
+    { "stringHarmonics", stringHarmonics },
+    { "stabilityComb", stabilityComb },
+    { "levelMatch", levelMatch },
+    { "modelSwitchWhileRinging", modelSwitchWhileRinging },
 };
 
 int main (int argc, char* argv[])

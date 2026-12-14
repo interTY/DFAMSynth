@@ -1,6 +1,7 @@
 #include "Resonator.h"
 #include <algorithm>
 #include <cmath>
+#include <complex>
 
 namespace
 {
@@ -26,12 +27,22 @@ namespace
                                 { 1, .8f, .6f, .43f, .33f },
                                 { 1, .7f, .5f, .4f, .3f }, 1.0f };
 
+    // Output trims per model (Metal, Wood, Glass, Gong, String, Tube) so all
+    // models sit near the input level for drum-like hits (test: levelMatch).
+    constexpr float modelTrim[6] = { 1.82f, 1.62f, 1.70f, 2.21f, 2.54f, 2.95f };
+
     // Soft limit on the wet output: a resonator driven at its own pitch by a
     // drone can build up a lot; keep it bounded without hard clipping.
     inline float softLimit (float x)
     {
         constexpr float h = 1.5f;
         return h * std::tanh (x / h);
+    }
+
+    // Phase delay (samples) of a filter with frequency response h at w
+    inline float phaseDelay (std::complex<double> h, double w)
+    {
+        return (float) (-std::arg (h) / w);
     }
 }
 
@@ -52,19 +63,34 @@ void Resonator::prepare (double sampleRate)
         gongRatios[(size_t) i] = acc;
     }
 
+    line.assign ((size_t) (fs / 20.0) + 8, 0.0f);
+    fadeStep = (float) (1.0 / (0.005 * fs));
     dirty = true;
     reset();
 }
 
 void Resonator::reset()
 {
-    for (auto& m : modes) { m.c = 0; m.s = 0; }
+    if (switching) { model = pendingModel; switching = false; }
+    fade = 1.0f;
+    clearState();
     updateCoefficients();
+}
+
+void Resonator::clearState()
+{
+    for (auto& m : modes) { m.c = 0; m.s = 0; }
+    std::fill (line.begin(), line.end(), 0.0f);
+    writePos = 0;
+    dampState = apX1 = apY1 = 0.0f;
 }
 
 void Resonator::setModel (Model m)
 {
-    if (m != model) { model = m; dirty = true; reset(); }
+    const Model target = switching ? pendingModel : model;
+    if (m == target) return;
+    pendingModel = m;
+    switching = true;
 }
 
 void Resonator::setFrequency (float hz)
@@ -97,6 +123,29 @@ float Resonator::process (float in)
         updateCoefficients();
     controlCounter = (controlCounter + 1) & 15;
 
+    const float y = (isComb() ? processComb (in) : processModal (in)) * modelTrim[(int) model];
+
+    if (switching)
+    {
+        fade -= fadeStep;
+        if (fade <= 0.0f)
+        {
+            fade = 0.0f;
+            model = pendingModel;
+            switching = false;
+            clearState();
+            updateCoefficients();
+        }
+    }
+    else if (fade < 1.0f)
+    {
+        fade = std::min (1.0f, fade + fadeStep);
+    }
+    return softLimit (y * fade);
+}
+
+float Resonator::processModal (float in)
+{
     float sum = 0.0f;
     for (int i = 0; i < numModes; ++i)
     {
@@ -106,13 +155,44 @@ float Resonator::process (float in)
         m.c = c;
         sum += m.gain * m.s;
     }
-    return softLimit (sum * outNorm);
+    return sum * outNorm;
+}
+
+float Resonator::processComb (float in)
+{
+    const int size = (int) line.size();
+    const float rp = (float) writePos - readDelay;
+    const float fl = std::floor (rp);
+    const float f = rp - fl;
+    int i = (int) fl;
+    auto at = [&] (int k) { k %= size; if (k < 0) k += size; return line[(size_t) k]; };
+    const float xm1 = at (i - 1), x0 = at (i), x1 = at (i + 1), x2 = at (i + 2);
+    // 4-point Hermite interpolation
+    const float c1 = 0.5f * (x1 - xm1);
+    const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
+    const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+    const float d = ((c3 * f + c2) * f + c1) * f + x0;
+
+    dampState += dampA * (d - dampState);                       // Tone
+    const float ap = apC * dampState + apX1 - apC * apY1;       // Structure
+    apX1 = dampState;
+    apY1 = ap;
+
+    const float v = in * inGain + loopGain * ap;
+    line[(size_t) writePos] = v;
+    if (++writePos >= size) writePos = 0;
+    return v * combNorm;
 }
 
 void Resonator::updateCoefficients()
 {
     dirty = false;
+    if (isComb()) updateComb();
+    else          updateModal();
+}
 
+void Resonator::updateModal()
+{
     // Model table (Gong built from gongRatios)
     float ratio[kMaxModes], t60[kMaxModes], gain[kMaxModes];
     float decayScale = 1.0f;
@@ -192,4 +272,35 @@ void Resonator::updateCoefficients()
         gainSum += g;
     }
     outNorm = gainSum > 0.0f ? 1.0f / gainSum : 0.0f;
+}
+
+void Resonator::updateComb()
+{
+    const bool tube = model == Model::Tube;
+    const double w0 = 2.0 * kPi * freq / fs;
+    const std::complex<double> z1 = std::polar (1.0, -w0);   // e^{-jw0}
+
+    // Tone: one-pole lowpass in the loop (1 = open)
+    dampA = 0.2f + 0.8f * tone;
+    const std::complex<double> hDamp = (double) dampA / (1.0 - (1.0 - dampA) * z1);
+
+    // Structure: 0.5 = no dispersion; above stretches partials sharp
+    // (negative allpass coefficient), below compresses them flat.
+    const float k = std::abs (structure - 0.5f) * 2.0f;
+    apC = (structure > 0.5f ? -0.6f : 0.6f) * k;
+    const std::complex<double> hAp = ((double) apC + z1) / (1.0 + (double) apC * z1);
+
+    // Loop delay: one period for String; half a period with inverted
+    // feedback for Tube (odd harmonics, fundamental still at freq).
+    const double period = fs / freq;
+    const double loop = tube ? period * 0.5 : period;
+    const float filterDelay = phaseDelay (hDamp, w0) + phaseDelay (hAp, w0);
+    readDelay = std::clamp ((float) loop - filterDelay, 3.0f, (float) line.size() - 4.0f);
+
+    // Feedback so the fundamental falls 60 dB in Decay seconds
+    const double perLoop = std::pow (10.0, -3.0 * (loop / fs) / decay);
+    const float g = (float) std::min (perLoop / std::abs (hDamp), 0.9995);
+    loopGain = tube ? -g : g;
+    inGain = std::sqrt (1.0f - g * g);
+    combNorm = 1.0f;
 }

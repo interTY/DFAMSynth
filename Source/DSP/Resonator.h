@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <vector>
 
 // Resonator stage: the DFAM hits excite a resonant body.
 // Metal / Wood / Glass / Gong are modal banks (two-pole resonators per mode);
@@ -45,5 +46,27 @@ private:
     float outNorm = 1.0f;
     std::array<float, kMaxModes> gongRatios {};
 
+    // String / Tube: Karplus-Strong comb with fractional delay, one-pole
+    // damping (Tone) and a first-order allpass for dispersion (Structure)
+    std::vector<float> line;           // sized in prepare() for 20 Hz
+    int writePos = 0;
+    float readDelay = 2.0f;            // samples, fractional
+    float loopGain = 0.0f;             // signed: negative for Tube
+    float inGain = 0.0f;
+    float dampA = 1.0f, dampState = 0.0f;
+    float apC = 0.0f, apX1 = 0.0f, apY1 = 0.0f;
+    float combNorm = 1.0f;
+
+    // Model switch: fade out, reset, fade in (~5 ms each way)
+    Model pendingModel = Model::Metal;
+    bool switching = false;
+    float fade = 1.0f, fadeStep = 0.0f;
+
+    bool isComb() const { return model == Model::String || model == Model::Tube; }
+    float processModal (float in);
+    float processComb (float in);
+    void clearState();
     void updateCoefficients();
+    void updateModal();
+    void updateComb();
 };
