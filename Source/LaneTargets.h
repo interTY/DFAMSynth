@@ -71,4 +71,29 @@ namespace LaneTargets
     inline juce::String targetParamId (int lane)   { return "laneTarget" + juce::String (lane + 1); }   // lane 0..4
     inline juce::String glideParamId (int lane)    { return "laneGlide" + juce::String (lane + 1); }
     inline juce::String stepParamId (int lane, int step) { return "lane" + juce::String (lane + 1) + "_" + juce::String (step + 1); }
+
+    // Point a free lane (0..4) at a knob. False (and nothing changes) if the lane
+    // does not exist or the knob is not a lane target.
+    inline bool assign (juce::AudioProcessorValueTreeState& state, int lane, const juce::String& paramId)
+    {
+        const int t = indexOf (paramId);
+        if (lane < 0 || lane >= kNumFreeLanes || t <= 0) return false;
+        auto* p = dynamic_cast<juce::RangedAudioParameter*> (state.getParameter (targetParamId (lane)));
+        if (p == nullptr) return false;
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->convertTo0to1 ((float) t));
+        p->endChangeGesture();
+        return true;
+    }
+
+    inline void clear (juce::AudioProcessorValueTreeState& state, int lane)
+    {
+        if (lane < 0 || lane >= kNumFreeLanes) return;
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (state.getParameter (targetParamId (lane))))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 (0.0f));
+            p->endChangeGesture();
+        }
+    }
 }

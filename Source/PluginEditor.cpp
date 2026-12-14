@@ -2,6 +2,7 @@
 #include "PluginEditor.h"
 #include "UI/Widgets.h"
 #include "Randomizer.h"
+#include "LaneTargets.h"
 
 namespace
 {
@@ -16,17 +17,21 @@ namespace
         const char* idPrefix;   // parameter id prefix (+ step number)
         bool snap;
         float rndMin, rndMax;   // randomize range
+        const char* glideId;    // per-lane glide parameter, nullptr = none
+        int freeLane;           // 0..4 for the assignable lanes, -1 for the fixed ones
     };
 
     const LaneSpec laneSpecs[] = {
-        { "PITCH",     "pitch", "seqPitch",       true,  -24.0f, 24.0f },
-        { "VELOCITY",  "vel",   "seqVel",         false,   0.0f,  1.0f },
-        { "PAN",       "pan",   "seqPan",         false,  -1.0f,  1.0f },
-        { "LANE 1",    "lane1", "lane1_",         false,  -1.0f,  1.0f },
-        { "LANE 2",    "lane2", "lane2_",         false,  -1.0f,  1.0f },
-        { "LANE 3",    "lane3", "lane3_",         false,  -1.0f,  1.0f },
+        { "PITCH",     "pitch", "seqPitch", true,  -24.0f, 24.0f, "pitchGlide", -1 },
+        { "VELOCITY",  "vel",   "seqVel",   false,   0.0f,  1.0f, nullptr,      -1 },
+        { "PAN",       "pan",   "seqPan",   false,  -1.0f,  1.0f, "panGlide",   -1 },
+        { "L1",        "lane1", "lane1_",   false,  -1.0f,  1.0f, "laneGlide1",  0 },
+        { "L2",        "lane2", "lane2_",   false,  -1.0f,  1.0f, "laneGlide2",  1 },
+        { "L3",        "lane3", "lane3_",   false,  -1.0f,  1.0f, "laneGlide3",  2 },
+        { "L4",        "lane4", "lane4_",   false,  -1.0f,  1.0f, "laneGlide4",  3 },
+        { "L5",        "lane5", "lane5_",   false,  -1.0f,  1.0f, "laneGlide5",  4 },
     };
-    constexpr int numLanes = 6;
+    constexpr int numLanes = 8;
 }
 
 //==============================================================================
@@ -66,7 +71,91 @@ private:
 };
 
 //==============================================================================
-class MainPanel : public juce::Component
+// Name + target of a free sequencer lane. Drag it onto a knob to modulate that
+// knob; click it to pick a target from a menu (or remove it).
+class LaneHeader : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    LaneHeader (APVTS& s, int freeLane, juce::String laneName)
+        : state (s), lane (freeLane), name (std::move (laneName))
+    {
+        if (auto* p = state.getParameter (LaneTargets::targetParamId (lane)))
+        {
+            attachment = std::make_unique<juce::ParameterAttachment> (*p, [this] (float v)
+            {
+                target = juce::jlimit (0, (int) LaneTargets::table.size() - 1, juce::roundToInt (v));
+                repaint();
+            });
+            attachment->sendInitialUpdate();
+        }
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        setTooltip ("Drag onto a knob to modulate it with this lane. Click to choose a target or remove it.");
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto col = Theme::laneColour (lane);
+        auto r = getLocalBounds().toFloat();
+        if (isMouseOver())
+        {
+            g.setColour (col.withAlpha (0.12f));
+            g.fillRoundedRectangle (r.reduced (0.0f, 3.0f), 4.0f);
+        }
+        g.setColour (col);
+        g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ 6.0f, r.getCentreY() }));
+        g.setFont (Theme::legend (10.5f));
+        g.setColour (target != 0 ? Theme::text : Theme::textDim);
+        const juce::String t = target != 0 ? juce::String (LaneTargets::table[(size_t) target].label) : juce::String ("NO TARGET");
+        g.drawText (name + "  " + t, r.withTrimmedLeft (14.0f), juce::Justification::centredLeft, true);
+    }
+
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseDown (const juce::MouseEvent&) override { dragStarted = false; }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragStarted || e.getDistanceFromDragStart() < 4) return;
+        if (auto* container = juce::DragAndDropContainer::findParentDragContainerFor (this))
+        {
+            dragStarted = true;
+            container->startDragging ("lane:" + juce::String (lane), this);
+        }
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        if (dragStarted) return;
+        juce::PopupMenu m;
+        const std::pair<int, const char*> groups[] = { { 1, "VOICE" }, { 13, "FILTER / VCA" }, { 20, "FX" }, { 29, "RESONATOR" }, { 35, "LFO" } };
+        int g = 0;
+        for (int t = 1; t < (int) LaneTargets::table.size(); ++t)
+        {
+            if (g < 5 && t == groups[g].first) m.addSectionHeader (groups[g++].second);
+            m.addItem (t, LaneTargets::table[(size_t) t].label, true, t == target);
+        }
+        m.addSeparator();
+        m.addItem (1000, "Remove", target != 0);
+        juce::Component::SafePointer<LaneHeader> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe] (int id)
+        {
+            if (safe == nullptr || id == 0) return;
+            if (id == 1000) LaneTargets::clear (safe->state, safe->lane);
+            else LaneTargets::assign (safe->state, safe->lane, LaneTargets::table[(size_t) id].paramId);
+        });
+    }
+
+private:
+    APVTS& state;
+    int lane;
+    juce::String name;
+    int target = 0;
+    bool dragStarted = false;
+    std::unique_ptr<juce::ParameterAttachment> attachment;
+};
+
+//==============================================================================
+class MainPanel : public juce::Component, public juce::DragAndDropContainer
 {
 public:
     MainPanel (DFAMSynthAudioProcessor& p)
@@ -104,6 +193,7 @@ public:
         }
 
         runAutoRandomize (running, newTriggers);
+        updateLaneMarks();
 
         // Preset name may change underneath us (host state recall)
         auto name = state.state.getProperty ("presetName", "Init").toString();
@@ -181,7 +271,13 @@ private:
         return raw;
     }
 
-    Knob* knob (const juce::String& id, const juce::String& legend) { return make<Knob> (state, id, legend); }
+    std::vector<Knob*> allKnobs;
+    Knob* knob (const juce::String& id, const juce::String& legend)
+    {
+        auto* k = make<Knob> (state, id, legend);
+        allKnobs.push_back (k);
+        return k;
+    }
 
     // ---- Header ----
     juce::ComboBox presetBox;
@@ -205,7 +301,9 @@ private:
     std::array<std::unique_ptr<juce::TextButton>, numLanes> rndButtons, autoButtons;
     Knob* tempoKnob = nullptr;
     Knob* swingKnob = nullptr;
-    Knob* glideKnob = nullptr;
+    std::array<std::unique_ptr<juce::Slider>, numLanes> glideSliders;
+    std::array<std::unique_ptr<APVTS::SliderAttachment>, numLanes> glideAttachments;
+    std::array<std::unique_ptr<LaneHeader>, numLanes> laneHeaders;
     SegmentedControl* rateSeg = nullptr;
     SegmentedControl* dirSeg = nullptr;
     LegendCombo* scaleCombo = nullptr;
@@ -323,7 +421,6 @@ private:
     {
         tempoKnob = knob ("tempo", "TEMPO");
         swingKnob = knob ("swing", "SWING");
-        glideKnob = knob ("pitchGlide", "GLIDE");
         rateSeg = make<SegmentedControl> (state, "tempoMult", juce::StringArray { "1/4", "1/2", "1x", "2x", "4x" }, "RATE");
         dirSeg = make<SegmentedControl> (state, "seqDirection", juce::StringArray { "FWD", "BWD", "PING" }, "DIRECTION");
         scaleCombo = make<LegendCombo> (state, "scaleType", "SCALE");
@@ -355,6 +452,24 @@ private:
                                                  "Click to cycle. Cycling back to OFF resets the lane to defaults.");
             autoButtons[(size_t) l]->onClick = [this, l] { setAutoMode (l, (getAutoMode (l) + 1) % autoModeNames.size(), true); };
             addAndMakeVisible (*autoButtons[(size_t) l]);
+
+            if (laneSpecs[l].glideId != nullptr)
+            {
+                auto sl = std::make_unique<juce::Slider> (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox);
+                sl->setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+                sl->setMouseDragSensitivity (160);
+                sl->setPopupDisplayEnabled (true, true, this);
+                glideAttachments[(size_t) l] = std::make_unique<APVTS::SliderAttachment> (state, laneSpecs[l].glideId, *sl);
+                sl->setDoubleClickReturnValue (true, 0.0);
+                sl->setTooltip ("Glide: 0 = values jump at each step, full = they slide over the whole step");
+                addAndMakeVisible (*sl);
+                glideSliders[(size_t) l] = std::move (sl);
+            }
+            if (laneSpecs[l].freeLane >= 0)
+            {
+                laneHeaders[(size_t) l] = std::make_unique<LaneHeader> (state, laneSpecs[l].freeLane, laneSpecs[l].name);
+                addAndMakeVisible (*laneHeaders[(size_t) l]);
+            }
         }
     }
 
@@ -483,10 +598,9 @@ private:
         auto clock = inner.removeFromLeft (252);
         inner.removeFromLeft (18);
         auto knobs = clock.removeFromTop (76);
-        const int kw = knobs.getWidth() / 3;
+        const int kw = knobs.getWidth() / 2;
         tempoKnob->setBounds (knobs.removeFromLeft (kw));
-        swingKnob->setBounds (knobs.removeFromLeft (kw));
-        glideKnob->setBounds (knobs);
+        swingKnob->setBounds (knobs);
         clock.removeFromTop (4);
         rateSeg->setBounds (clock.removeFromTop (42));
         clock.removeFromTop (4);
@@ -501,7 +615,7 @@ private:
         freezeButton.setBounds (chips.withTrimmedLeft (4));
 
         // Lane headers + lanes
-        laneHeaderArea = inner.removeFromLeft (190);
+        laneHeaderArea = inner.removeFromLeft (262);
         laneHeaderArea.removeFromTop (20);
         inner.removeFromLeft (6);
         stepHeaderArea = inner.removeFromTop (20);
@@ -513,10 +627,17 @@ private:
             lanes[(size_t) l]->setBounds (laneRow);
 
             auto hdr = laneHeaderArea.withY (laneRow.getY()).withHeight (laneH);
-            auto buttons = hdr.removeFromRight (124).reduced (0, (laneH - 24) / 2);
-            autoButtons[(size_t) l]->setBounds (buttons.removeFromRight (78));
+            const int bh = juce::jmin (24, laneH - 4);
+            auto buttons = hdr.removeFromRight (116).withSizeKeepingCentre (116, bh);
+            autoButtons[(size_t) l]->setBounds (buttons.removeFromRight (74));
             buttons.removeFromRight (4);
             rndButtons[(size_t) l]->setBounds (buttons);
+            hdr.removeFromRight (4);
+            auto glideArea = hdr.removeFromRight (laneH);
+            if (glideSliders[(size_t) l] != nullptr)
+                glideSliders[(size_t) l]->setBounds (glideArea.reduced (1));
+            if (laneHeaders[(size_t) l] != nullptr)
+                laneHeaders[(size_t) l]->setBounds (hdr.withTrimmedRight (4));
         }
     }
 
@@ -592,7 +713,13 @@ private:
         {
             auto lr = lanes[(size_t) l]->getBounds();
             g.setColour (getAutoMode (l) != 0 ? Theme::accent : Theme::textDim);
-            g.drawText (laneSpecs[l].name, laneHeaderArea.getX(), lr.getY(), 60, lr.getHeight(), juce::Justification::centredLeft, false);
+            if (laneSpecs[l].freeLane < 0)
+                g.drawText (laneSpecs[l].name, laneHeaderArea.getX(), lr.getY(), 80, lr.getHeight(), juce::Justification::centredLeft, false);
+            else if (getAutoMode (l) != 0)
+            {
+                g.setColour (Theme::accent);   // auto-randomize running: amber tick left of the header
+                g.fillRect (laneHeaderArea.getX() - 6, lr.getY() + 6, 2, lr.getHeight() - 12);
+            }
         }
     }
 
@@ -628,6 +755,31 @@ private:
             p->beginChangeGesture();
             p->setValueNotifyingHost (p->convertTo0to1 (value));
             p->endChangeGesture();
+        }
+    }
+
+    void updateLaneMarks()
+    {
+        std::array<int, 5> target {};
+        std::array<float, 5> value {};
+        for (int l = 0; l < 5; ++l)
+        {
+            target[(size_t) l] = juce::roundToInt (state.getRawParameterValue (LaneTargets::targetParamId (l))->load());
+            value[(size_t) l] = proc.getLaneDisplayValue (l);
+        }
+        for (auto* k : allKnobs)
+        {
+            const int idx = k->getLaneTargetIndex();
+            std::array<float, 5> marks { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };
+            if (idx > 0)
+                for (int l = 0; l < 5; ++l)
+                    if (target[(size_t) l] == idx)
+                    {
+                        // before audio has run, show the knob position itself
+                        const float v = value[(size_t) l];
+                        marks[(size_t) l] = v >= 0.0f ? v : (float) k->slider.valueToProportionOfLength (k->slider.getValue());
+                    }
+            k->setLaneMarks (marks);
         }
     }
 

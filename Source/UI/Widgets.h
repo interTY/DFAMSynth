@@ -8,21 +8,38 @@ using APVTS = juce::AudioProcessorValueTreeState;
 //==============================================================================
 // Rotary knob with legend above and live, formatted value below.
 // Double-click resets to default, shift-drag for fine control, wheel works.
-class Knob : public juce::Component
+// A knob that a free sequencer lane can modulate accepts a dragged lane
+// ("lane:<0..4>") and shows a ring + moving dot per lane on it.
+class Knob : public juce::Component, public juce::DragAndDropTarget
 {
 public:
     Knob (APVTS& state, const juce::String& paramID, const juce::String& legend);
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
     void mouseExit (const juce::MouseEvent&) override { repaint(); }
 
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDragEnter (const SourceDetails&) override { dropHover = true; repaint(); }
+    void itemDragExit (const SourceDetails&) override { dropHover = false; repaint(); }
+    void itemDropped (const SourceDetails&) override;
+
+    // Lane target index of this knob's parameter (LaneTargets), 0 if not a target
+    int getLaneTargetIndex() const { return laneTargetIndex; }
+    // Per free lane: effective normalised value if the lane modulates this knob, else < 0
+    void setLaneMarks (const std::array<float, 5>& marks);
+
     juce::Slider slider;
 
 private:
-    juce::String legendText;
+    APVTS& state;
+    juce::String paramID, legendText;
     std::unique_ptr<APVTS::SliderAttachment> attachment;
+    int laneTargetIndex = 0;
+    std::array<float, 5> laneMarks { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };
+    bool dropHover = false;
 };
 
 //==============================================================================

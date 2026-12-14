@@ -1,8 +1,9 @@
 #include "Widgets.h"
+#include "../LaneTargets.h"
 
 //==============================================================================
-Knob::Knob (APVTS& state, const juce::String& paramID, const juce::String& legend)
-    : legendText (legend)
+Knob::Knob (APVTS& s, const juce::String& id, const juce::String& legend)
+    : state (s), paramID (id), legendText (legend), laneTargetIndex (juce::jmax (0, LaneTargets::indexOf (id)))
 {
     slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -19,7 +20,8 @@ Knob::Knob (APVTS& state, const juce::String& paramID, const juce::String& legen
     if (auto* p = state.getParameter (paramID))
     {
         slider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
-        slider.setTooltip (p->getName (64) + "  -  double-click to reset, shift-drag for fine");
+        slider.setTooltip (p->getName (64) + "  -  double-click to reset, shift-drag for fine"
+                           + juce::String (laneTargetIndex > 0 ? ". Drop a sequencer lane here to modulate it." : ""));
     }
 
     slider.onValueChange = [this] { repaint(); };
@@ -49,6 +51,60 @@ void Knob::paint (juce::Graphics& g)
     g.setFont (Theme::font (11.5f, hot));
     g.setColour (slider.isMouseButtonDown() ? Theme::accentHi : (hot ? Theme::text : Theme::text.withAlpha (0.78f)));
     g.drawText (slider.getTextFromValue (slider.getValue()), r.removeFromBottom (15), juce::Justification::centred, false);
+}
+
+bool Knob::isInterestedInDragSource (const SourceDetails& d)
+{
+    return laneTargetIndex > 0 && d.description.toString().startsWith ("lane:");
+}
+
+void Knob::itemDropped (const SourceDetails& d)
+{
+    dropHover = false;
+    const int lane = d.description.toString().fromFirstOccurrenceOf ("lane:", false, false).getIntValue();
+    LaneTargets::assign (state, lane, paramID);
+    repaint();
+}
+
+void Knob::setLaneMarks (const std::array<float, 5>& marks)
+{
+    bool changed = false;
+    for (size_t i = 0; i < marks.size(); ++i)
+        changed |= std::abs (marks[i] - laneMarks[i]) > 1.0e-4f;
+    if (! changed) return;
+    laneMarks = marks;
+    repaint();
+}
+
+void Knob::paintOverChildren (juce::Graphics& g)
+{
+    const auto sb = slider.getBounds().toFloat();
+    const auto c = sb.getCentre();
+    const float radius = sb.getWidth() * 0.5f;
+    const float a0 = juce::MathConstants<float>::pi * 1.25f, a1 = juce::MathConstants<float>::pi * 2.75f;
+
+    if (dropHover)
+    {
+        g.setColour (Theme::accentHi.withAlpha (0.9f));
+        g.drawEllipse (sb.reduced (-1.0f), 2.0f);
+    }
+
+    int ring = 0;
+    for (int l = 0; l < 5; ++l)
+    {
+        const float v = laneMarks[(size_t) l];
+        if (v < 0.0f) continue;
+        const auto col = Theme::laneColour (l);
+        const float r = radius + 1.5f + 3.0f * (float) ring++;
+        juce::Path arc;
+        arc.addCentredArc (c.x, c.y, r, r, 0.0f, a0, a1, true);
+        g.setColour (col.withAlpha (0.55f));
+        g.strokePath (arc, juce::PathStrokeType (1.5f));
+        const float a = a0 + juce::jlimit (0.0f, 1.0f, v) * (a1 - a0);
+        const juce::Point<float> dot (c.x + r * std::sin (a), c.y - r * std::cos (a));
+        g.setColour (col);
+        g.fillEllipse (juce::Rectangle<float> (4.5f, 4.5f).withCentre (dot));
+    }
 }
 
 //==============================================================================

@@ -806,6 +806,28 @@ static void pitchGlideNotExtreme()
     CHECK (std::abs (st - 12.0) < 0.5, "pitch glide 0.5: second half of step 2 at %.2f st, want +12", st);
 }
 
+// ---- Free lanes: Task 4 (assignment + editor) ------------------------------
+
+static void laneAssign()
+{
+    DFAMSynthAudioProcessor p;
+    auto& st = p.getAPVTS();
+    CHECK (LaneTargets::assign (st, 2, "filterCutoff") && getParam (p, "laneTarget3") == 13.0f,
+           "assign cutoff to lane 3: target %g", getParam (p, "laneTarget3"));
+    CHECK (! LaneTargets::assign (st, 2, "tempo") && getParam (p, "laneTarget3") == 13.0f, "tempo must be refused");
+    CHECK (! LaneTargets::assign (st, 7, "filterCutoff"), "lane 8 does not exist");
+    LaneTargets::clear (st, 2);
+    CHECK (getParam (p, "laneTarget3") == 0.0f, "cleared lane 3: target %g", getParam (p, "laneTarget3"));
+
+    const char* t[] = { "filterCutoff", "resoTune", "delayMix", "vco2Freq", "lfoRate" };
+    for (int l = 0; l < 5; ++l) LaneTargets::assign (st, l, t[l]);
+    deterministicPatch (p);
+    renderProc (p, 0.2);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    CHECK (ed != nullptr, "no editor");
+    if (ed != nullptr) ed->setSize (ed->getWidth(), ed->getHeight());
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -841,6 +863,7 @@ static const Test tests[] = {
     { "laneGlideIsGradual", laneGlideIsGradual },
     { "laneHoldsWhenStopped", laneHoldsWhenStopped },
     { "pitchGlideNotExtreme", pitchGlideNotExtreme },
+    { "laneAssign", laneAssign },
 };
 
 int main (int argc, char* argv[])

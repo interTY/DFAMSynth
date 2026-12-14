@@ -20,6 +20,14 @@ namespace Theme
     const juce::Colour cool      { 0xff5ec8e5 };   // modulation
     const juce::Colour go        { 0xff7bd88f };   // run
 
+    // One colour per free sequencer lane (marks on the knobs they modulate)
+    inline juce::Colour laneColour (int lane)
+    {
+        static const juce::Colour c[] = { juce::Colour (0xffff6b8b), juce::Colour (0xffb48cff), juce::Colour (0xff7bd88f),
+                                          juce::Colour (0xffffd166), juce::Colour (0xff5ec8e5) };
+        return c[(lane % 5 + 5) % 5];
+    }
+
     inline juce::Font font (float size, bool bold = false)
     {
         return juce::Font (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain));
