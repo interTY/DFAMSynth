@@ -10,6 +10,7 @@
 #include "Sequencer/Sequencer.h"
 #include "DSP/LaneGlide.h"
 #include "DSP/DfamReverb.h"
+#include "UI/Widgets.h"
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
@@ -1207,6 +1208,31 @@ static void randomReverbModes()
     CHECK (grooveGates == 0, "Random Groove chose GATE %d times", grooveGates);
 }
 
+// Right-click (then a small hand movement) sets the lane length, never the step values
+static void rightClickDragKeepsSteps()
+{
+    DFAMSynthAudioProcessor p;
+    juce::StringArray ids;
+    for (int i = 1; i <= 16; ++i) ids.add ("seqVel" + juce::String (i));
+    StepLane lane (p.getAPVTS(), ids, false, "lenVel");
+    lane.setSize (640, 40);
+    const float before = getParam (p, "seqVel5");
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    auto ev = [&] (float x, float y)
+    {
+        const auto now = juce::Time::getCurrentTime();
+        return juce::MouseEvent (src, { x, y }, juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier),
+                                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &lane, &lane, now, { 170.0f, 20.0f }, now, 1, true);
+    };
+    lane.mouseDown (ev (170.0f, 20.0f));      // cell 5 of 16 (40 px each)
+    lane.mouseDrag (ev (172.0f, 2.0f));
+    lane.mouseDrag (ev (215.0f, 35.0f));
+    lane.mouseUp (ev (215.0f, 35.0f));
+    CHECK ((int) getParam (p, "lenVel") == 5, "right-click on step 5: length %d, want 5", (int) getParam (p, "lenVel"));
+    CHECK (std::abs (getParam (p, "seqVel5") - before) < 1e-4f && std::abs (getParam (p, "seqVel6") - before) < 1e-4f,
+           "right-click drag painted steps: step5 %.2f step6 %.2f (was %.2f)", getParam (p, "seqVel5"), getParam (p, "seqVel6"), before);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -1262,6 +1288,7 @@ static const Test tests[] = {
     { "gateHoldsOnSustain", gateHoldsOnSustain },
     { "reverbModeParam", reverbModeParam },
     { "randomReverbModes", randomReverbModes },
+    { "rightClickDragKeepsSteps", rightClickDragKeepsSteps },
 };
 
 int main (int argc, char* argv[])

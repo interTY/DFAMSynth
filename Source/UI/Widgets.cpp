@@ -407,6 +407,8 @@ void StepLane::mouseDown (const juce::MouseEvent& e)
 
 void StepLane::mouseDrag (const juce::MouseEvent& e)
 {
+    if (! dragging)   // right-click (length) or double-click: never paint
+        return;
     setFromMouse (e);
 }
 
