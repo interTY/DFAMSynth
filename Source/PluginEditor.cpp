@@ -292,10 +292,9 @@ private:
     std::vector<Knob*> allKnobs;
     // WAVE knobs name the position within their VCO's bank ("A>E", "REED" ...)
     std::array<Knob*, 2> waveKnob {};
-    // Resonator SYNC OSC: TUNE and TRACK step aside, TUNE shows the synced pitch
+    // Resonator SYNC OSC: TUNE steps aside and shows the synced base pitch (TRACK stays live)
     CycleChip* resoSyncChip = nullptr;
     Knob* resoTuneKnob = nullptr;
-    Knob* resoTrackKnob = nullptr;
     int shownResoSync = -1;
     float shownVco1Freq = -999.0f;
     int resoSyncMode() const
@@ -314,11 +313,8 @@ private:
         shownResoSync = resoSyncMode();
         shownVco1Freq = vco1Semis();
         const bool synced = shownResoSync > 0;
-        for (auto* k : { resoTuneKnob, resoTrackKnob })
-        {
-            k->setEnabled (! synced);
-            k->setAlpha (synced ? 0.45f : 1.0f);
-        }
+        resoTuneKnob->setEnabled (! synced);
+        resoTuneKnob->setAlpha (synced ? 0.45f : 1.0f);
         resoTuneKnob->repaint();
     }
     std::array<int, 2> shownBank { -1, -1 };
@@ -485,13 +481,13 @@ private:
                                    juce::StringArray { "METAL", "WOOD", "GLASS", "GONG", "STRING", "TUBE" }, "MODEL"), 4 },
                              { resoSyncChip = make<CycleChip> (state, "resoSync", juce::StringArray { "SYNC OSC", "OSC", "OSC -1", "OSC +1" },
                                    juce::Array<juce::Colour> { Theme::textFaint, juce::Colour (0xff7bd88f), juce::Colour (0xffff6b6b), juce::Colour (0xffffd166) }), 1.2f },
-                             { resoTuneKnob = knob ("resoTune", "TUNE"), 1 }, { resoTrackKnob = knob ("resoTrack", "TRACK"), 1 },
+                             { resoTuneKnob = knob ("resoTune", "TUNE"), 1 }, { knob ("resoTrack", "TRACK"), 1 },
                              { knob ("resoDecay", "DECAY"), 1 }, { knob ("resoTone", "TONE"), 1 },
                              { knob ("resoStructure", "STRUCT"), 1 }, { knob ("resoMix", "MIX"), 1 } } },
         };
 
         // SYNC OSC (after the attachment, which sets its own text function)
-        if (resoTuneKnob != nullptr)   // synced: show the pitch the resonator really has
+        if (resoTuneKnob != nullptr)   // synced: show the base pitch it is tuned to
         {
             auto plain = resoTuneKnob->slider.textFromValueFunction;
             resoTuneKnob->slider.textFromValueFunction = [this, plain] (double x) -> juce::String

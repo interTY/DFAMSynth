@@ -1430,16 +1430,12 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
             if (! resoIdle)
             {
-                if (resoSync > 0)   // SYNC OSC: VCO 1's base pitch, whatever the step pitch
-                {
-                    reso.setFrequency(resoSyncFrequency(resoSync, vco1Freq) * std::exp2(resoTuneMod));
-                }
-                else
-                {
-                    const float track = juce::jlimit(0.0f, 1.0f, resoTrack + resoTrackMod);
-                    const float stepSemis = std::log2(sequencer.getCurrentPitchMultiplier()) * 12.0f;
-                    reso.setFrequency(resoTune * std::exp2(resoTuneMod + track * stepSemis / 12.0f));
-                }
+                // SYNC OSC replaces the TUNE knob with VCO 1's base pitch; TRACK
+                // still decides how far the resonator follows the step pitch
+                const float baseHz = resoSync > 0 ? resoSyncFrequency(resoSync, vco1Freq) : resoTune;
+                const float track = juce::jlimit(0.0f, 1.0f, resoTrack + resoTrackMod);
+                const float stepSemis = std::log2(sequencer.getCurrentPitchMultiplier()) * 12.0f;
+                reso.setFrequency(baseHz * std::exp2(resoTuneMod + track * stepSemis / 12.0f));
                 reso.setDecay(resoDecay * std::pow(4.0f, juce::jlimit(-1.0f, 1.0f, resoDecayMod)));
                 reso.setTone(juce::jlimit(0.0f, 1.0f, resoTone + resoToneMod));
                 reso.setStructure(juce::jlimit(0.0f, 1.0f, resoStructure + resoStructMod));

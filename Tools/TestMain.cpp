@@ -2161,14 +2161,17 @@ static double resoPitch (int syncMode, float vco1Semis, float tuneHz, float trac
 
 static void resoSyncInSynth()
 {
-    // vco1 at +12 st, steps at +5 st, TRACK 100 %: SYNC must sound like FREE tuned
-    // straight to 130.8 / 65.4 / 261.6 Hz with no tracking (compare the strongest partial)
+    // vco1 at +12 st, steps at +5 st: SYNC sets the base pitch (130.8 / 65.4 / 261.6 Hz),
+    // TRACK still decides how far the resonator follows the steps. Compare the strongest
+    // partial with FREE tuned straight to that base, at the same TRACK.
     const float want[] = { 0.0f, 65.41f * 2.0f, 65.41f, 65.41f * 4.0f };
-    for (int mode = 1; mode <= 3; ++mode)
-    {
-        const double got = resoPitch (mode, 12.0f, 1000.0f), ref = resoPitch (0, 12.0f, want[mode], 0.0f);
-        CHECK (std::abs (got - ref) < 0.02 * ref, "SYNC mode %d: strongest partial %.1f Hz, FREE at %.1f Hz gives %.1f", mode, got, want[mode], ref);
-    }
+    for (float track : { 0.0f, 1.0f })
+        for (int mode = 1; mode <= 3; ++mode)
+        {
+            const double got = resoPitch (mode, 12.0f, 1000.0f, track), ref = resoPitch (0, 12.0f, want[mode], track);
+            CHECK (std::abs (got - ref) < 0.02 * ref, "SYNC mode %d TRACK %.0f: strongest partial %.1f Hz, FREE at %.1f Hz gives %.1f",
+                   mode, track, got, want[mode], ref);
+        }
 }
 
 static void resoSyncChipCycles()
