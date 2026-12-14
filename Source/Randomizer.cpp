@@ -118,6 +118,21 @@ namespace
     // Returns the auto-randomize keys of the lanes that got a target.
     // allowPitch: VCO2 FREQ may be rolled (drums: detuned hits are fine; a
     // groove would go off-scale, the lane steps are not quantised)
+    constexpr int kNumRandomLanes = 3;   // free random lanes L1-L3; L4/L5 carry the sound recipe
+
+    // A recipe lane: `value` on snare steps (S), 70 % on ghost snares (G), 0 elsewhere
+    void snareLane (Writer& w, int lane, const char* target, float value, const char* pattern)
+    {
+        w.set (LaneTargets::targetParamId (lane), (float) LaneTargets::indexOf (target));
+        w.set (LaneTargets::glideParamId (lane), 0.0f);
+        w.set (LaneTargets::lenParamId (lane), 8.0f);
+        for (int s = 0; s < 16; ++s)
+        {
+            const char c = pattern[s % 8];
+            w.set (LaneTargets::stepParamId (lane, s), c == 'S' ? value : (c == 'G' ? 0.7f * value : 0.0f));
+        }
+    }
+
     // Steps 9-16 of a fixed lane repeat steps 1-8 (so lengthening it stays musical)
     void copyFirstEight (Writer& w, const char* prefix)
     {
@@ -146,7 +161,7 @@ namespace
         juce::Array<int> lanes, targets;
         while (lanes.size() < n)
         {
-            const int l = w.rng.nextInt (LaneTargets::kNumFreeLanes);
+            const int l = w.rng.nextInt (kNumRandomLanes);   // L4/L5 belong to the sound recipe
             if (! lanes.contains (l)) lanes.add (l);
         }
         while (targets.size() < n)
@@ -196,7 +211,9 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
 
     // ---- One sound per drum; toms get 2-3 tunings so tom runs are melodic
     const float kickPitch  = (float) w.pick ({ -5, -4, -3, -2, 0 });
-    const float snarePitch = (float) w.pick ({ 12, 14, 15, 17 });
+    static const char* snareTypes[] = { "DRY", "CLAP", "METAL", "DULL", "SIZZLE" };
+    const int snare = rng.nextInt (5);
+    const float snarePitch = snare == 3 ? (float) w.pick ({ 5, 7, 8, 9 }) : (float) w.pick ({ 12, 14, 15, 17 });
     const float hatPitch   = (float) w.pick ({ 23, 24 });
     const float openPitch  = (float) w.pick ({ 19, 20, 21 });
     const int tomBase = w.pick ({ 2, 3, 5 });
@@ -266,6 +283,67 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
     w.set ("vcaEgMode", 0.0f);
     w.set ("vcaDecay", w.range (110.0f, 300.0f));
 
+    // ---- Kick type: reshapes the whole voice (every drum is this one voice)
+    static const char* kickTypes[] = { "BOOM", "PUNCH", "CLICK", "GRIT", "THUD" };
+    const int kick = industrial ? w.pick ({ 0, 1, 2, 3, 3, 4 }) : rng.nextInt (5);
+    switch (kick)
+    {
+        case 0:  // BOOM: 808-style, sine, long, gentle sweep
+            w.set ("vco1Wave", w.range (0.0f, 0.08f));
+            w.set ("vco2Level", w.range (0.1f, 0.3f));
+            w.set ("subLevel", w.range (0.4f, 0.6f));
+            w.set ("fmAmount", 0.0f);
+            w.set ("hardSync", 0.0f);
+            w.set ("vcaDecay", w.range (400.0f, 900.0f));
+            w.set ("vcoDecay", w.range (50.0f, 110.0f));
+            w.set ("vco1EgAmt", w.range (0.35f, 0.55f));
+            w.set ("vco2EgAmt", w.range (0.2f, 0.4f));
+            w.set ("filterCutoff", w.range (300.0f, 600.0f));
+            w.set ("filterRes", w.range (0.05f, 0.2f));
+            w.set ("filterEnvAmt", w.range (0.2f, 0.4f));
+            w.set ("drive", w.range (0.15f, 0.4f));
+            break;
+        case 1:  // PUNCH: 909-style, short and driven
+            w.set ("vco1Wave", w.range (0.25f, 0.45f));
+            w.set ("vcaDecay", w.range (160.0f, 300.0f));
+            w.set ("vcoDecay", w.range (15.0f, 35.0f));
+            w.set ("vco1EgAmt", w.range (0.75f, 0.95f));
+            w.set ("filterCutoff", w.range (900.0f, 1800.0f));
+            w.set ("filterEnvAmt", w.range (0.5f, 0.75f));
+            w.set ("drive", w.range (0.55f, 0.85f));
+            break;
+        case 2:  // CLICK: very short, sharp, open
+            w.set ("vco1Wave", w.range (0.3f, 0.6f));
+            w.set ("vcaDecay", w.range (60.0f, 130.0f));
+            w.set ("vcoDecay", w.range (6.0f, 18.0f));
+            w.set ("vco1EgAmt", w.range (0.85f, 1.0f));
+            w.set ("filterCutoff", w.range (1800.0f, 4000.0f));
+            w.set ("filterDecay", w.range (15.0f, 40.0f));
+            w.set ("filterEnvAmt", w.range (0.6f, 0.9f));
+            w.set ("drive", w.range (0.4f, 0.7f));
+            break;
+        case 3:  // GRIT: FM and heavy drive
+            w.set ("fmAmount", w.range (0.35f, 0.75f));
+            w.set ("drive", w.range (0.8f, 1.0f));
+            w.set ("vco1Wave", w.range (0.4f, 0.7f));
+            w.set ("vco2Wave", w.range (0.6f, 1.0f));
+            w.set ("hardSync", w.chance (0.5f) ? 1.0f : 0.0f);
+            w.set ("vcaDecay", w.range (150.0f, 350.0f));
+            w.set ("filterCutoff", w.range (700.0f, 1500.0f));
+            w.set ("filterRes", w.range (0.3f, 0.6f));
+            break;
+        default: // THUD: resonant low-pass thump, little sweep
+            w.set ("vco1EgAmt", w.range (0.1f, 0.25f));
+            w.set ("vcoDecay", w.range (30.0f, 80.0f));
+            w.set ("filterCutoff", w.range (150.0f, 350.0f));
+            w.set ("filterRes", w.range (0.55f, 0.75f));
+            w.set ("filterEnvAmt", w.range (0.4f, 0.7f));
+            w.set ("filterDecay", w.range (40.0f, 110.0f));
+            w.set ("vcaDecay", w.range (200.0f, 400.0f));
+            w.set ("drive", w.range (0.3f, 0.6f));
+            break;
+    }
+
     // ---- Step pitch shapes the drum: high = noisy, short, bright, less body
     w.modSlot (1, srcSeqPitch, dstNoiseLvl, w.range (0.7f, 0.95f));
     w.modSlot (2, srcSeqPitch, dstVcaDecay, w.range (-0.5f, -0.3f));
@@ -327,6 +405,42 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
     evolving.addArray (rollFreeLanes (w, waveSteps, true, 0));
     for (auto* prefix : { "seqPitch", "seqVel", "seqPan" })
         copyFirstEight (w, prefix);
+
+    // ---- Snare type: its own character, on the snare steps only (lanes L4/L5)
+    switch (snare)
+    {
+        case 0:  // DRY: a bit of noise, shorter
+            snareLane (w, 4, "noiseLevel", w.range (0.25f, 0.4f), pattern);
+            snareLane (w, 3, "vcaDecay", w.range (-0.3f, -0.15f), pattern);
+            break;
+        case 1:  // CLAP: lots of noise, little body
+            snareLane (w, 4, "noiseLevel", w.range (0.5f, 0.7f), pattern);
+            snareLane (w, 3, "vco1Level", w.range (-0.8f, -0.5f), pattern);
+            break;
+        case 2:  // METAL: the resonator rings on the snare only
+            w.set ("resoModel", (float) w.pick ({ 0, 2 }));   // Metal, Glass
+            w.set ("resoMix", 0.0f);
+            w.set ("resoTune", 55.0f * std::exp2 ((float) w.pick ({ 24, 27, 29, 31, 36 }) / 12.0f));
+            w.set ("resoTrack", 0.0f);
+            w.set ("resoDecay", w.range (0.4f, 1.2f));
+            w.set ("resoTone", w.range (0.5f, 0.9f));
+            w.set ("resoStructure", w.range (0.3f, 0.7f));
+            snareLane (w, 4, "resoMix", w.range (0.45f, 0.7f), pattern);
+            snareLane (w, 3, "noiseLevel", w.range (0.1f, 0.2f), pattern);
+            break;
+        case 3:  // DULL: low, dark, hardly any noise
+            snareLane (w, 4, "filterCutoff", w.range (-0.3f, -0.15f), pattern);
+            snareLane (w, 3, "noiseLevel", w.range (0.1f, 0.2f), pattern);
+            break;
+        default: // SIZZLE: noisy with a long tail
+            snareLane (w, 4, "noiseLevel", w.range (0.4f, 0.6f), pattern);
+            snareLane (w, 3, "vcaDecay", w.range (0.15f, 0.3f), pattern);
+            break;
+    }
+    state.state.setProperty ("beatKick", kickTypes[kick], nullptr);
+    state.state.setProperty ("beatSnare", snareTypes[snare], nullptr);
+    state.state.setProperty ("beatPattern", juce::String (pattern, 8), nullptr);
+    state.state.setProperty ("presetName", juce::String ("Beat: ") + style.name + " / " + kickTypes[kick] + " + " + snareTypes[snare], nullptr);
     for (auto* id : { "lenPitch", "lenVel", "lenPan" })
         w.set (id, 8.0f);
     const int numEvolving = 1 + rng.nextInt (2);
@@ -442,10 +556,73 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     w.set ("vcaEgMode", w.chance (0.2f) ? 1.0f : 0.0f);
     w.set ("vcaDecay", w.range (170.0f, 450.0f));
 
+    // ---- Bass type
+    static const char* bassTypes[] = { "SUB", "ACID", "FM", "PLUCK", "REESE" };
+    const int bass = rng.nextInt (5);
+    w.set ("resoMix", 0.0f);
+    switch (bass)
+    {
+        case 0:  // SUB: clean and deep
+            w.set ("vco1Wave", w.range (0.0f, 0.1f));
+            w.set ("vco2Level", w.range (0.0f, 0.15f));
+            w.set ("subLevel", w.range (0.6f, 0.85f));
+            w.set ("noiseLevel", 0.0f);
+            w.set ("fmAmount", 0.0f);
+            w.set ("hardSync", 0.0f);
+            w.set ("filterCutoff", w.range (140.0f, 260.0f));
+            w.set ("filterRes", w.range (0.05f, 0.2f));
+            w.set ("filterEnvAmt", w.range (0.1f, 0.3f));
+            w.set ("drive", w.range (0.1f, 0.3f));
+            break;
+        case 1:  // ACID: square, screaming resonance, slides
+            w.set ("vco1Wave", w.range (0.6f, 0.7f));
+            w.set ("vco2Level", w.range (0.0f, 0.2f));
+            w.set ("subLevel", w.range (0.1f, 0.3f));
+            w.set ("fmAmount", 0.0f);
+            w.set ("filterCutoff", w.range (130.0f, 300.0f));
+            w.set ("filterRes", w.range (0.72f, 0.88f));
+            w.set ("filterEnvAmt", w.range (0.65f, 0.95f));
+            w.set ("filterDecay", w.range (120.0f, 280.0f));
+            w.set ("drive", w.range (0.5f, 0.8f));
+            break;
+        case 2:  // FM: growl
+            w.set ("fmAmount", w.range (0.35f, 0.65f));
+            w.set ("vco2Freq", (float) w.pick ({ 7, 12, 19 }));
+            w.set ("vco2Level", w.range (0.5f, 0.8f));
+            w.set ("drive", w.range (0.6f, 0.9f));
+            w.set ("filterCutoff", w.range (300.0f, 800.0f));
+            w.set ("filterRes", w.range (0.3f, 0.5f));
+            break;
+        case 3:  // PLUCK: short, a tuned string or wood body
+            w.set ("vcaEgMode", 0.0f);
+            w.set ("vcaDecay", w.range (80.0f, 180.0f));
+            w.set ("vco1EgAmt", w.range (0.1f, 0.2f));
+            w.set ("filterCutoff", w.range (400.0f, 900.0f));
+            w.set ("resoModel", (float) w.pick ({ 4, 1 }));   // String, Wood
+            w.set ("resoMix", w.range (0.35f, 0.55f));
+            w.set ("resoTune", 110.0f);
+            w.set ("resoTrack", 1.0f);
+            w.set ("resoDecay", w.range (0.5f, 1.5f));
+            w.set ("resoTone", w.range (0.4f, 0.8f));
+            w.set ("resoStructure", w.range (0.3f, 0.7f));
+            break;
+        default: // REESE: two detuned VCOs, long
+            w.set ("vco1Wave", w.range (0.5f, 0.7f));
+            w.set ("vco2Wave", w.range (0.5f, 0.7f));
+            w.set ("vco2Freq", (w.chance (0.5f) ? 1.0f : -1.0f) * w.range (0.12f, 0.25f));
+            w.set ("vco2Level", w.range (0.75f, 0.95f));
+            w.set ("fmAmount", 0.0f);
+            w.set ("hardSync", 0.0f);
+            w.set ("vcaDecay", w.range (350.0f, 700.0f));
+            w.set ("vcaEgMode", w.chance (0.4f) ? 1.0f : 0.0f);
+            w.set ("filterCutoff", w.range (250.0f, 600.0f));
+            break;
+    }
+
     // ---- Accents open the filter more; optional slow filter movement
     w.modSlot (1, srcVelocity, dstCutoff, w.range (0.2f, 0.4f));
     w.modSlot (2, srcVelocity, dstVcfEgAmt, w.range (0.15f, 0.35f));
-    if (w.chance (0.5f))
+    if (bass == 2 || bass == 4 || w.chance (0.5f))   // FM and REESE always move
     {
         w.set ("lfoRate", w.pick ({ 0.125f, 0.25f, 0.5f }));   // cycles per beat (synced)
         w.modSlot (3, srcLfo, dstCutoff, w.range (0.06f, 0.16f));
@@ -457,7 +634,7 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     // ---- Sequencer feel
     w.set ("tempoMult", (float) (w.chance (0.5f) ? mult2x : mult1x));
     w.set ("swing", w.chance (0.4f) ? 0.5f : w.range (0.54f, 0.66f));
-    w.set ("pitchGlide", w.chance (0.45f) ? w.range (0.15f, 0.35f) : 0.0f);
+    w.set ("pitchGlide", bass == 1 ? w.range (0.3f, 0.5f) : (w.chance (0.45f) ? w.range (0.15f, 0.35f) : 0.0f));
 
     // ---- FX: optional dotted-8th echo
     const bool echo = w.chance (0.4f);
@@ -473,6 +650,17 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     w.set ("reverbMix", w.range (0.0f, 0.1f));
 
     rollFreeLanes (w, nullptr, false, 1);
+    if (bass == 1)
+    {
+        // ACID: accents push the cutoff up, with a slide between steps (lane L5)
+        w.set (LaneTargets::targetParamId (4), (float) LaneTargets::indexOf ("filterCutoff"));
+        w.set (LaneTargets::glideParamId (4), 0.4f);
+        w.set (LaneTargets::lenParamId (4), 8.0f);
+        for (int s = 0; s < 16; ++s)
+            w.set (LaneTargets::stepParamId (4, s), rhythm[s % 8] == 'A' ? w.range (0.12f, 0.22f) : w.range (-0.05f, 0.08f));
+    }
+    state.state.setProperty ("bassType", bassTypes[bass], nullptr);
+    state.state.setProperty ("presetName", juce::String ("Groove / ") + bassTypes[bass], nullptr);
 
     // 8 or 16 steps: the second bar repeats the first with two notes changed
     for (auto* prefix : { "seqPitch", "seqVel", "seqPan" })

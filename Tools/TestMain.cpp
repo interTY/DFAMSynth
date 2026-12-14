@@ -1,3 +1,4 @@
+#include <map>
 // DFAMTests: unit and processor-level tests. Exit code = number of failures.
 //   DFAMTests [filter]   runs tests whose name contains filter
 
@@ -846,7 +847,7 @@ static void checkLaneRolls (bool beat, int seeds, int (&counts)[3], int& rendere
         else      Randomizer::randomizeGroove (p.getAPVTS(), rng);
         int n = 0;
         juce::Array<int> used;
-        for (int l = 0; l < 5; ++l)
+        for (int l = 0; l < 3; ++l)   // L4/L5 belong to the sound recipe
         {
             const int t = (int) getParam (p, LaneTargets::targetParamId (l).toRawUTF8());
             float maxAbs = 0;
@@ -1285,6 +1286,162 @@ static void pingPongOffIsCentred()
     CHECK (l1 > 1e-3 && std::abs (db (r1 / l1)) < 1.0, "PING PONG off: echo should be centred, L %.4g R %.4g", l1, r1);
 }
 
+// ---- Sound recipes ---------------------------------------------------------------
+
+static juce::String prop (DFAMSynthAudioProcessor& p, const char* key) { return p.getAPVTS().state.getProperty (key).toString(); }
+
+// Random Beat / Groove with a fixed seed, then a dry, slow, swing-free clock (0.5 s per step)
+static void rollForListening (DFAMSynthAudioProcessor& p, bool beat, int seed)
+{
+    juce::Random rng (seed);
+    if (beat) Randomizer::randomizeBeat (p.getAPVTS(), rng);
+    else      Randomizer::randomizeGroove (p.getAPVTS(), rng);
+    setParam (p, "swing", 0.5f);
+    setParam (p, "reverbMix", 0.0f);
+    setParam (p, "delayMix", 0.0f);
+    setParam (p, "seqRun", 1.0f);
+}
+
+static double median (std::vector<double> v)
+{
+    if (v.empty()) return 0.0;
+    std::sort (v.begin(), v.end());
+    return v[v.size() / 2];
+}
+
+static void recipeTypesReached()
+{
+    std::map<juce::String, int> kicks, snares, basses;
+    for (int seed = 1; seed <= 250; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        juce::Random rng (seed);
+        Randomizer::randomizeBeat (p.getAPVTS(), rng);
+        ++kicks[prop (p, "beatKick")];
+        ++snares[prop (p, "beatSnare")];
+        CHECK (prop (p, "beatPattern").length() == 8, "seed %d: beatPattern '%s'", seed, prop (p, "beatPattern").toRawUTF8());
+        Randomizer::randomizeGroove (p.getAPVTS(), rng);
+        const auto bass = prop (p, "bassType");
+        ++basses[bass];
+        if (bass != "ACID")
+            for (int l = 3; l < 5; ++l)
+                CHECK (getParam (p, LaneTargets::targetParamId (l).toRawUTF8()) == 0.0f, "groove %s: lane %d left assigned", bass.toRawUTF8(), l + 1);
+    }
+    for (auto* k : { "BOOM", "PUNCH", "CLICK", "GRIT", "THUD" })
+        CHECK (kicks[k] >= 15, "kick type %s rolled %d/250 times", k, kicks[k]);
+    for (auto* k : { "DRY", "CLAP", "METAL", "DULL", "SIZZLE" })
+        CHECK (snares[k] >= 15, "snare type %s rolled %d/250 times", k, snares[k]);
+    for (auto* k : { "SUB", "ACID", "FM", "PLUCK", "REESE" })
+        CHECK (basses[k] >= 15, "bass type %s rolled %d/250 times", k, basses[k]);
+}
+
+static void snareLanesOnlySnareSteps()
+{
+    for (int seed = 1; seed <= 200; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        for (int l = 0; l < 5; ++l) setLane (p, l, "filterCutoff", { 0.9f });
+        juce::Random rng (seed);
+        Randomizer::randomizeBeat (p.getAPVTS(), rng);
+        const auto pat = prop (p, "beatPattern");
+        if (pat.length() != 8) { CHECK (false, "seed %d: no beatPattern", seed); continue; }
+        for (int l = 3; l < 5; ++l)
+        {
+            CHECK ((int) p.getAPVTS().state.getProperty ("autoRnd_lane" + juce::String (l + 1)) == 0, "seed %d: AUTO on recipe lane %d", seed, l + 1);
+            for (int s = 0; s < 16; ++s)
+            {
+                const float v = getParam (p, LaneTargets::stepParamId (l, s).toRawUTF8());
+                const juce::juce_wchar c = pat[s % 8];
+                CHECK (v == 0.0f || c == 'S' || c == 'G', "seed %d: lane %d step %d = %.2f on a '%c' step", seed, l + 1, s + 1, v, (char) c);
+            }
+        }
+    }
+}
+
+static void snareTypesSoundDifferent()
+{
+    std::map<juce::String, std::vector<double>> bright, ring;
+    for (int seed = 1; seed <= 150; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        rollForListening (p, true, seed);
+        slowClock (p);
+        const auto pat = prop (p, "beatPattern");
+        const int sStep = pat.indexOfChar ('S');
+        if (sStep < 0) continue;
+        const auto y = renderProc (p, 0.5 * (sStep + 1));
+        const double t0 = 0.5 * sStep;
+        const auto type = prop (p, "beatSnare");
+        bright[type].push_back (brightness (slice (y, t0, t0 + 0.15)));
+        ring[type].push_back (rms (slice (y, t0 + 0.08, t0 + 0.2)) / std::max (1e-9, rms (slice (y, t0, t0 + 0.04))));
+    }
+    const double clap = median (bright["CLAP"]), dull = median (bright["DULL"]);
+    const double metal = median (ring["METAL"]), dry = median (ring["DRY"]);
+    CHECK (bright["CLAP"].size() >= 8 && bright["DULL"].size() >= 8 && ring["METAL"].size() >= 8 && ring["DRY"].size() >= 8,
+           "too few snares: clap %d dull %d metal %d dry %d", (int) bright["CLAP"].size(), (int) bright["DULL"].size(), (int) ring["METAL"].size(), (int) ring["DRY"].size());
+    std::printf ("    snare brightness:");
+    for (auto& [k, v] : bright) std::printf (" %s %.4g (n=%d)", k.toRawUTF8(), median (v), (int) v.size());
+    std::printf ("\n    snare ring:");
+    for (auto& [k, v] : ring) std::printf (" %s %.3g", k.toRawUTF8(), median (v));
+    std::printf ("\n");
+    CHECK (clap > 1.5 * dull, "CLAP brightness %.4g vs DULL %.4g, want > 1.5x", clap, dull);
+    CHECK (metal > 1.5 * dry, "METAL ring %.3g vs DRY %.3g, want > 1.5x", metal, dry);
+}
+
+static void kickTypesSoundDifferent()
+{
+    std::map<juce::String, std::vector<double>> tail;
+    for (int seed = 1; seed <= 150; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        rollForListening (p, true, seed);
+        slowClock (p);
+        const auto y = renderProc (p, 0.5);
+        tail[prop (p, "beatKick")].push_back (rms (slice (y, 0.15, 0.3)) / std::max (1e-9, rms (slice (y, 0.0, 0.04))));
+    }
+    const double boom = median (tail["BOOM"]), click = median (tail["CLICK"]);
+    CHECK (tail["BOOM"].size() >= 8 && tail["CLICK"].size() >= 8, "too few kicks: boom %d click %d", (int) tail["BOOM"].size(), (int) tail["CLICK"].size());
+    std::printf ("    kick tail:");
+    for (auto& [k, v] : tail) std::printf (" %s %.3g", k.toRawUTF8(), median (v));
+    std::printf ("\n");
+    CHECK (boom > 3.0 * click, "BOOM tail %.3g vs CLICK %.3g, want > 3x", boom, click);
+}
+
+static void bassTypesSoundDifferent()
+{
+    std::map<juce::String, std::vector<double>> bright;
+    for (int seed = 1; seed <= 120; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        rollForListening (p, false, seed);
+        const auto y = renderProc (p, 2.0);
+        bright[prop (p, "bassType")].push_back (brightness (y));
+    }
+    const double acid = median (bright["ACID"]), sub = median (bright["SUB"]);
+    CHECK (bright["ACID"].size() >= 8 && bright["SUB"].size() >= 8, "too few: acid %d sub %d", (int) bright["ACID"].size(), (int) bright["SUB"].size());
+    std::printf ("    bass brightness:");
+    for (auto& [k, v] : bright) std::printf (" %s %.4g", k.toRawUTF8(), median (v));
+    std::printf ("\n");
+    CHECK (acid > 2.0 * sub, "ACID brightness %.4g vs SUB %.4g, want > 2x", acid, sub);
+}
+
+static void recipesBounded()
+{
+    for (int seed = 1; seed <= 40; ++seed)
+        for (bool beat : { true, false })
+        {
+            DFAMSynthAudioProcessor p;
+            juce::Random rng (seed * 7 + 3);
+            if (beat) Randomizer::randomizeBeat (p.getAPVTS(), rng);
+            else      Randomizer::randomizeGroove (p.getAPVTS(), rng);
+            setParam (p, "seqRun", 1.0f);
+            const auto y = renderProc (p, 2.0);
+            float peak;
+            CHECK (allFiniteAndBelow (y, 1.5f, peak), "%s seed %d (%s%s): peak %g", beat ? "beat" : "groove", seed,
+                   prop (p, beat ? "beatKick" : "bassType").toRawUTF8(), beat ? ("/" + prop (p, "beatSnare")).toRawUTF8() : "", peak);
+        }
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -1343,6 +1500,12 @@ static const Test tests[] = {
     { "rightClickDragKeepsSteps", rightClickDragKeepsSteps },
     { "pingPongAlternates", pingPongAlternates },
     { "pingPongOffIsCentred", pingPongOffIsCentred },
+    { "recipeTypesReached", recipeTypesReached },
+    { "snareLanesOnlySnareSteps", snareLanesOnlySnareSteps },
+    { "snareTypesSoundDifferent", snareTypesSoundDifferent },
+    { "kickTypesSoundDifferent", kickTypesSoundDifferent },
+    { "bassTypesSoundDifferent", bassTypesSoundDifferent },
+    { "recipesBounded", recipesBounded },
 };
 
 int main (int argc, char* argv[])
