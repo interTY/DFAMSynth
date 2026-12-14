@@ -50,7 +50,7 @@ namespace
             set ("seqPitchMod", 0.0f);   // sequencer pitch -> both VCOs
             set ("seqDirection", 0.0f);
             set ("drone", 0.0f);
-            set ("filterMode", chance (0.92f) ? 0.0f : 1.0f);
+            set ("filterMode", 0.0f);   // lowpass: highpass guts kicks and basslines
             set ("ringModMix", 0.0f);
             set ("ringModFreq", range (200.0f, 1200.0f));
             set ("lfoSync", 1.0f);
@@ -60,97 +60,183 @@ namespace
 }
 
 //==============================================================================
+namespace
+{
+    // Beat styles. Each step lists weighted candidates ("K9 -2" = kick weight 9,
+    // rest weight 2). Drums: K kick, S snare, G ghost snare, H closed hat,
+    // O open hat, C rim click, T tom, - rest.
+    struct BeatStyle
+    {
+        const char* name;
+        int grid;                 // tempoMult index: 2 = 8ths, 3 = 16ths
+        bool gridChoice;          // style works on either grid
+        const char* steps[8];
+        float swingLo, swingHi;
+        float driveLo, driveHi;
+        float fmLo, fmHi;
+        float syncChance, ringChance, ksChance;
+    };
+
+    const BeatStyle beatStyles[] = {
+        { "Techno",     3, false, { "K9", "H3 -4 C2 G1", "O5 H4 K1", "H4 -3 G2", "S6 K4", "H3 -4 C2", "O5 H4 K1", "H3 -3 G2 K1" },
+          0.50f, 0.56f, 0.40f, 0.70f, 0.00f, 0.25f, 0.10f, 0.15f, 0.15f },
+        { "Breaks",     3, false, { "K9", "H4 -3 G2", "K4 H4 -2", "K3 H3 G2 -2", "S9", "H4 -3 G3", "K4 H3 G2", "S3 H3 G3 K2" },
+          0.55f, 0.66f, 0.50f, 0.80f, 0.00f, 0.30f, 0.15f, 0.10f, 0.20f },
+        { "Electro",    3, false, { "K9", "-5 H3 C2", "H5 C3", "K5 -3 H2", "S9", "-4 H3 C3", "K4 H4", "H4 C3 S2" },
+          0.50f, 0.58f, 0.45f, 0.75f, 0.20f, 0.50f, 0.50f, 0.30f, 0.10f },
+        { "Tribal",     2, true,  { "K9", "T5 H3 -2", "T6 C2 -2", "K3 T4 H2", "S5 T5", "T4 H3 -3", "K4 T4", "T5 H3 S2" },
+          0.50f, 0.62f, 0.35f, 0.65f, 0.00f, 0.25f, 0.10f, 0.10f, 0.70f },
+        { "Halftime",   2, false, { "K9", "H6 -2 K2", "S7 K3", "H5 G2 K2", "K6 -2 H2", "H5 K3 -2", "S8 G1", "H5 G3 K2" },
+          0.50f, 0.60f, 0.35f, 0.70f, 0.00f, 0.30f, 0.15f, 0.15f, 0.25f },
+        { "Industrial", 3, true,  { "K9", "C4 -3 K2", "S4 T4 K2", "K4 C3 -2", "S9", "C4 T3 -2", "K5 T3", "S4 C3 G2" },
+          0.50f, 0.60f, 0.75f, 1.00f, 0.40f, 0.80f, 0.50f, 0.60f, 0.30f },
+    };
+
+    char pickWeighted (const char* spec, juce::Random& rng)
+    {
+        juce::StringArray opts;
+        opts.addTokens (spec, " ", "");
+        int total = 0;
+        for (auto& o : opts) total += o.substring (1).getIntValue();
+        int r = rng.nextInt (juce::jmax (1, total));
+        for (auto& o : opts)
+        {
+            r -= o.substring (1).getIntValue();
+            if (r < 0) return (char) o[0];
+        }
+        return '-';
+    }
+}
+
 void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
 {
     Writer w { state, rng };
-    w.common ("Random Beat");
+    const auto& style = beatStyles[rng.nextInt (juce::numElementsInArray (beatStyles))];
+    w.common (juce::String ("Beat: ") + style.name);
 
-    // ---- Pattern (8 x 8th notes = one bar): K kick, S snare, H hat, G ghost/tom, - rest
-    static const char* patterns[] = {
-        "KHSHKHSH", "KHSHKKSH", "KHSKHKSH", "K-SHKHSS", "KHSGKKSH",
-        "KKSH-KSH", "KHHSHKSG", "KSKSKSKS", "KH-SKHSH", "K-HSK-SH",
-        "KGSHKGSH", "KHSHK-SK",
-    };
-    juce::String pattern (patterns[rng.nextInt (juce::numElementsInArray (patterns))]);
+    // ---- Pattern: weighted per-step choices, at least 4 hits, step 1 is a kick
+    char pattern[8];
+    for (int attempt = 0; attempt < 20; ++attempt)
+    {
+        int hits = 0;
+        for (int i = 0; i < 8; ++i)
+        {
+            pattern[i] = pickWeighted (style.steps[i], rng);
+            hits += pattern[i] != '-';
+        }
+        if (hits >= 4) break;
+    }
 
-    // Light variation on the off-beats
-    for (int i = 1; i < 8; i += 2)
-        if (pattern[i] == 'H' && w.chance (0.2f))
-            pattern = pattern.replaceSection (i, 1, w.chance (0.5f) ? "G" : "-");
-
-    // One pitch per drum, so repeats sound like the same instrument
+    // ---- One sound per drum; toms get 2-3 tunings so tom runs are melodic
     const float kickPitch  = (float) w.pick ({ -5, -4, -3, -2, 0 });
-    const float ghostPitch = (float) w.pick ({ 5, 7, 9, 10 });
     const float snarePitch = (float) w.pick ({ 12, 14, 15, 17 });
-    const float hatPitch   = (float) w.pick ({ 22, 23, 24 });
+    const float hatPitch   = (float) w.pick ({ 23, 24 });
+    const float openPitch  = (float) w.pick ({ 19, 20, 21 });
+    const int tomBase = w.pick ({ 2, 3, 5 });
+    const float toms[] = { (float) tomBase, (float) (tomBase + w.pick ({ 3, 4, 5 })), (float) (tomBase + w.pick ({ 7, 8, 10 })) };
+
+    const bool ks = w.chance (style.ksChance);   // tuned Karplus-Strong resonance on the delay
+    const bool ring = w.chance (style.ringChance);
 
     bool hatAlt = false;
     for (int i = 0; i < 8; ++i)
     {
-        float pitch = 0.0f, vel = 0.0f, pan = 0.0f, wave = 0.5f;
+        float pitch = hatPitch, vel = 0.0f, pan = 0.0f, wave = 0.5f;
+        const bool onBeat = (i % 2) == 0;
         switch (pattern[i])
         {
-            case 'K': pitch = kickPitch;  vel = w.range (0.93f, 1.0f); wave = w.range (0.3f, 0.45f); break;
-            case 'S': pitch = snarePitch; vel = w.range (0.78f, 0.9f); wave = w.range (0.55f, 0.7f); break;
-            case 'H': pitch = hatPitch;   vel = hatAlt ? w.range (0.3f, 0.38f) : w.range (0.42f, 0.52f);
-                      pan = hatAlt ? 0.22f : -0.22f; wave = w.range (0.75f, 0.95f); hatAlt = ! hatAlt; break;
-            case 'G': pitch = ghostPitch; vel = w.range (0.28f, 0.38f); pan = w.range (-0.15f, 0.15f); wave = 0.5f; break;
-            default:  pitch = hatPitch;   vel = 0.0f; break;  // rest (silent trigger)
+            case 'K': pitch = kickPitch;  vel = w.range (0.92f, 1.0f);  wave = w.range (0.3f, 0.45f); break;
+            case 'S': pitch = snarePitch; vel = w.range (0.8f, 0.92f);  wave = w.range (0.55f, 0.7f); break;
+            case 'G': pitch = snarePitch; vel = w.range (0.24f, 0.34f); wave = w.range (0.55f, 0.7f);
+                      pan = w.range (-0.2f, 0.2f); break;
+            case 'H': pitch = hatPitch;   vel = (onBeat ? w.range (0.42f, 0.52f) : w.range (0.3f, 0.4f));
+                      pan = hatAlt ? 0.28f : -0.28f; hatAlt = ! hatAlt; wave = w.range (0.75f, 1.0f); break;
+            case 'O': pitch = openPitch;  vel = w.range (0.5f, 0.65f);  pan = hatAlt ? -0.2f : 0.2f;
+                      wave = w.range (0.8f, 1.0f); break;
+            case 'C': pitch = 24.0f;      vel = w.range (0.16f, 0.24f); pan = w.range (-0.5f, 0.5f);
+                      wave = 1.0f; break;
+            case 'T':
+            {
+                const int t = rng.nextInt (3);
+                pitch = toms[t]; vel = w.range (0.6f, 0.85f); pan = (float) (t - 1) * 0.3f;
+                wave = w.range (0.35f, 0.55f);
+                break;
+            }
+            default: break;  // rest: silent trigger
         }
         w.step ("seqPitch", i, pitch);
         w.step ("seqVel", i, vel);
         w.step ("seqPan", i, pan);
         w.step ("seqWave_", i, wave);
-        w.step ("seqRingMod_", i, 0.5f);
-        w.step ("seqDelayPitch_", i, 0.0f);
+        w.step ("seqRingMod_", i, ring ? w.range (0.2f, 0.9f) : 0.5f);
+        // Karplus-Strong tuned an octave above each hit: pitched, ringing tails
+        w.step ("seqDelayPitch_", i, ks ? juce::jlimit (-24.0f, 48.0f, pitch + 12.0f) : 0.0f);
     }
 
-    // ---- Voice: punchy, short
+    // ---- Voice
+    const bool industrial = juce::String (style.name) == "Industrial";
     w.set ("vco1Freq", 0.0f);
-    w.set ("vco2Freq", (float) w.pick ({ 7, 12, 19, 24, 5 }) + w.range (-0.15f, 0.15f));
-    w.set ("vco1Wave", w.range (0.0f, 0.25f));
-    w.set ("vco2Wave", w.range (0.3f, 0.75f));
+    w.set ("vco2Freq", (float) w.pick ({ 7, 12, 19, 24, 5, 6 }) + w.range (-0.15f, 0.15f));
+    w.set ("vco1Wave", w.range (0.0f, industrial ? 0.6f : 0.25f));
+    w.set ("vco2Wave", w.range (0.3f, industrial ? 1.0f : 0.8f));
     w.set ("vco1Level", w.range (0.8f, 1.0f));
-    w.set ("vco2Level", w.range (0.25f, 0.55f));
+    w.set ("vco2Level", w.range (0.25f, 0.6f));
     w.set ("subLevel", w.range (0.2f, 0.5f));
     w.set ("noiseLevel", w.range (0.0f, 0.1f));
-    w.set ("fmAmount", w.chance (0.7f) ? w.range (0.1f, 0.4f) : 0.0f);
-    w.set ("hardSync", w.chance (0.15f) ? 1.0f : 0.0f);
+    w.set ("fmAmount", w.range (style.fmLo, style.fmHi));
+    w.set ("hardSync", w.chance (style.syncChance) ? 1.0f : 0.0f);
 
-    w.set ("vcoDecay", w.range (18.0f, 60.0f));
-    w.set ("vco1EgAmt", w.range (0.6f, 0.85f));     // squared curve: ~17..35 st sweep
-    w.set ("vco2EgAmt", w.range (0.35f, 0.75f));
+    w.set ("vcoDecay", w.range (15.0f, 60.0f));
+    w.set ("vco1EgAmt", w.range (0.6f, 0.88f));
+    w.set ("vco2EgAmt", w.range (0.3f, 0.8f));
 
-    w.set ("filterCutoff", w.range (450.0f, 1400.0f));
-    w.set ("filterRes", w.range (0.1f, 0.45f));
+    w.set ("filterCutoff", w.range (600.0f, 1600.0f));
+    w.set ("filterRes", w.range (0.1f, industrial ? 0.7f : 0.45f));
     w.set ("filterDecay", w.range (30.0f, 120.0f));
     w.set ("filterEnvAmt", w.range (0.35f, 0.7f));
-    w.set ("noiseVcfMod", w.range (0.1f, 0.35f));
-    w.set ("drive", w.range (0.35f, 0.75f));
+    w.set ("noiseVcfMod", w.range (0.1f, 0.4f));
+    w.set ("drive", w.range (style.driveLo, style.driveHi));
 
     w.set ("vcaEgMode", 0.0f);
-    w.set ("vcaDecay", w.range (110.0f, 280.0f));
+    w.set ("vcaDecay", w.range (110.0f, 300.0f));
 
-    // ---- Step pitch shapes the drum: high = noisy, short, bright
+    // ---- Step pitch shapes the drum: high = noisy, short, bright, less body
     w.modSlot (1, srcSeqPitch, dstNoiseLvl, w.range (0.7f, 0.95f));
-    w.modSlot (2, srcSeqPitch, dstVcaDecay, w.range (-0.5f, -0.3f));   // hats shortest, snares mid
-    w.modSlot (3, srcSeqPitch, dstCutoff, w.range (0.5f, 0.72f));      // hats up to ~3.5 oct brighter
-    w.modSlot (4, srcSeqPitch, dstVco1Lvl, w.range (-1.0f, -0.75f));   // less tonal body up high
+    w.modSlot (2, srcSeqPitch, dstVcaDecay, w.range (-0.5f, -0.3f));
+    w.modSlot (3, srcSeqPitch, dstCutoff, w.range (0.5f, 0.72f));
+    w.modSlot (4, srcSeqPitch, dstVco1Lvl, w.range (-1.0f, -0.75f));
 
     // ---- Sequencer feel
-    w.set ("tempoMult", (float) mult1x);
-    w.set ("swing", w.chance (0.5f) ? 0.5f : w.range (0.53f, 0.62f));
+    const int grid = style.gridChoice ? (w.chance (0.5f) ? mult1x : mult2x) : style.grid;
+    w.set ("tempoMult", (float) grid);
+    w.set ("swing", w.range (style.swingLo, style.swingHi));
     w.set ("glide", 0.0f);
     w.set ("scaleType", 0.0f);
 
-    // ---- FX: dry and tight
-    w.set ("delayMix", w.chance (0.3f) ? w.range (0.05f, 0.15f) : 0.0f);
+    // ---- FX
+    w.set ("ringModMix", ring ? w.range (0.15f, industrial ? 0.5f : 0.3f) : 0.0f);
+    w.set ("ringModFreq", w.range (150.0f, 900.0f));
     w.set ("delayTime", 0.0f);
-    w.set ("delayFeedback", w.range (0.15f, 0.35f));
-    w.set ("delayFilter", w.range (2500.0f, 6000.0f));
-    w.set ("reverbDecay", w.range (0.15f, 0.4f));
+    w.set ("delayMix", ks ? w.range (0.15f, 0.3f) : (w.chance (0.25f) ? w.range (0.05f, 0.12f) : 0.0f));
+    w.set ("delayFeedback", ks ? w.range (0.6f, 0.85f) : w.range (0.15f, 0.35f));
+    w.set ("delayFilter", w.range (2500.0f, 7000.0f));
+    w.set ("reverbDecay", w.range (0.15f, industrial ? 0.6f : 0.4f));
     w.set ("reverbFilter", w.range (3000.0f, 7000.0f));
-    w.set ("reverbMix", w.range (0.04f, 0.14f));
+    w.set ("reverbMix", w.range (0.04f, industrial ? 0.22f : 0.14f));
+
+    // ---- Keep it moving: 1-2 timbre lanes mutate on their own (never pitch or
+    // velocity, so the rhythm and the drum roles stay intact)
+    juce::StringArray evolving { "wave", "pan" };
+    if (ring) evolving.add ("ring");
+    if (ks)   evolving.add ("dly");
+    const int numEvolving = 1 + rng.nextInt (2);
+    for (int n = 0; n < numEvolving && evolving.size() > 0; ++n)
+    {
+        const int k = rng.nextInt (evolving.size());
+        const int mode = w.pick ({ 2, 2, 3, 4 });   // 4 bars, 8 bars, or random
+        state.state.setProperty ("autoRnd_" + evolving[k], mode, nullptr);
+        evolving.remove (k);
+    }
 }
 
 //==============================================================================

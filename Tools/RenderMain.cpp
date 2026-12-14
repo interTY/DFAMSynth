@@ -63,9 +63,11 @@ int main (int argc, char* argv[])
         }
         else if (a == "--beat" || a == "--groove")
         {
-            juce::Random rng (next().getLargeIntValue());
+            juce::Random rng (next().getLargeIntValue() * 0x9E3779B97F4A7C15LL + 12345);  // spread nearby seeds
+            rng.nextInt(); rng.nextInt();
             if (a == "--beat") Randomizer::randomizeBeat (proc.getAPVTS(), rng);
             else               Randomizer::randomizeGroove (proc.getAPVTS(), rng);
+            std::cout << proc.getAPVTS().state.getProperty ("presetName").toString() << "  ";
         }
         else if (a == "--set")
         {
