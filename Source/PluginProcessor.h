@@ -7,6 +7,7 @@
 #include "DSP/LadderFilter.h"
 #include "DSP/Resonator.h"
 #include "Sequencer/Sequencer.h"
+#include "LaneTargets.h"
 
 class DFAMSynthAudioProcessor : public juce::AudioProcessor
 {
@@ -170,7 +171,11 @@ private:
     std::atomic<float>* tempoParam = nullptr;
     std::atomic<float>* tempoMultParam = nullptr;
     std::atomic<float>* seqRunParam = nullptr;
-    std::atomic<float>* glideParam = nullptr;
+    std::atomic<float>* pitchGlideParam = nullptr;
+    std::atomic<float>* panGlideParam = nullptr;
+    std::array<std::atomic<float>*, LaneTargets::kNumFreeLanes> laneTargetParams = {};
+    std::array<std::atomic<float>*, LaneTargets::kNumFreeLanes> laneGlideParams = {};
+    std::array<std::array<std::atomic<float>*, 8>, LaneTargets::kNumFreeLanes> laneStepParams = {};
     std::atomic<float>* droneParam = nullptr;
 
     // Glide/portamento state
@@ -191,9 +196,6 @@ private:
     std::array<std::atomic<float>*, 8> seqPitchParams = {};
     std::array<std::atomic<float>*, 8> seqVelParams = {};
     std::array<std::atomic<float>*, 8> seqPanParams = {};
-    std::array<std::atomic<float>*, 8> seqWaveParams = {};
-    std::array<std::atomic<float>*, 8> seqRingModParams = {};
-    std::array<std::atomic<float>*, 8> seqDelayPitchParams = {};
 
     // Delay parameters
     std::atomic<float>* delayTimeParam = nullptr;

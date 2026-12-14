@@ -43,7 +43,7 @@ namespace
         void common (const juce::String& name)
         {
             // Whole-patch randomize: stop lane auto-randomizers from overwriting it
-            for (auto* key : { "pitch", "vel", "pan", "wave", "ring", "dly" })
+            for (auto* key : { "pitch", "vel", "pan", "lane1", "lane2", "lane3", "lane4", "lane5" })
                 state.state.setProperty (juce::String ("autoRnd_") + key, 0, nullptr);
             state.state.setProperty ("presetName", name, nullptr);
 
@@ -167,10 +167,8 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
         w.step ("seqPitch", i, pitch);
         w.step ("seqVel", i, vel);
         w.step ("seqPan", i, pan);
-        w.step ("seqWave_", i, wave);
-        w.step ("seqRingMod_", i, ring ? w.range (0.2f, 0.9f) : 0.5f);
+        w.step ("lane1_", i, (wave - 0.5f) * 0.5f);   // lane 1 defaults to VCO1 wave
         // Karplus-Strong tuned an octave above each hit: pitched, ringing tails
-        w.step ("seqDelayPitch_", i, ks ? juce::jlimit (-24.0f, 48.0f, pitch + 12.0f) : 0.0f);
     }
 
     // ---- Voice
@@ -210,7 +208,7 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
     const int grid = style.gridChoice ? (w.chance (0.5f) ? mult1x : mult2x) : style.grid;
     w.set ("tempoMult", (float) grid);
     w.set ("swing", w.range (style.swingLo, style.swingHi));
-    w.set ("glide", 0.0f);
+    w.set ("pitchGlide", 0.0f);
     w.set ("scaleType", 0.0f);
 
     // ---- FX
@@ -245,9 +243,7 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
 
     // ---- Keep it moving: 1-2 timbre lanes mutate on their own (never pitch or
     // velocity, so the rhythm and the drum roles stay intact)
-    juce::StringArray evolving { "wave", "pan" };
-    if (ring) evolving.add ("ring");
-    if (ks)   evolving.add ("dly");
+    juce::StringArray evolving { "lane1", "pan" };
     const int numEvolving = 1 + rng.nextInt (2);
     for (int n = 0; n < numEvolving && evolving.size() > 0; ++n)
     {
@@ -333,8 +329,8 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
         w.step ("seqPitch", i, juce::jlimit (-24.0f, 24.0f, pitch));
         w.step ("seqVel", i, vel);
         w.step ("seqPan", i, w.range (-0.08f, 0.08f));
-        w.step ("seqWave_", i, w.range (0.4f, 0.62f));
-        w.step ("seqRingMod_", i, 0.5f);
+        w.step ("lane1_", i, (w.range (0.4f, 0.62f) - 0.5f) * 0.5f);
+        w.step ("lane2_", i, 0.0f);
     }
 
     // ---- Voice: fat, resonant, driven
@@ -378,7 +374,7 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     // ---- Sequencer feel
     w.set ("tempoMult", (float) (w.chance (0.5f) ? mult2x : mult1x));
     w.set ("swing", w.chance (0.4f) ? 0.5f : w.range (0.54f, 0.66f));
-    w.set ("glide", w.chance (0.45f) ? w.range (0.15f, 0.35f) : 0.0f);
+    w.set ("pitchGlide", w.chance (0.45f) ? w.range (0.15f, 0.35f) : 0.0f);
 
     // ---- FX: optional dotted-8th echo
     const bool echo = w.chance (0.4f);
@@ -390,7 +386,6 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     w.set ("delayFeedback", w.range (0.3f, 0.45f));
     w.set ("delayFilter", w.range (1800.0f, 4000.0f));
     for (int i = 0; i < 8; ++i)
-        w.step ("seqDelayPitch_", i, echo ? 48.0f : 0.0f);   // +48 st = ~1 ms comb, i.e. a clean echo
     w.set ("reverbDecay", w.range (0.2f, 0.5f));
     w.set ("reverbFilter", w.range (2500.0f, 6000.0f));
     w.set ("reverbMix", w.range (0.0f, 0.1f));

@@ -6,6 +6,7 @@
 #include "PluginProcessor.h"
 #include "Randomizer.h"
 #include "PluginEditor.h"
+#include "LaneTargets.h"
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
@@ -507,6 +508,82 @@ static void editorFitScale()
     CHECK (std::abs (tiny - 0.5) < 1e-9, "600x400: scale %.3f, want the 0.5 floor", tiny);
 }
 
+
+// ---- Free lanes: Task 1 ------------------------------------------------------
+
+static void laneParamsExist()
+{
+    DFAMSynthAudioProcessor p;
+    auto& st = p.getAPVTS();
+    CHECK (LaneTargets::table.size() == 36, "table size %d", (int) LaneTargets::table.size());
+    CHECK (LaneTargets::indexOf ("filterCutoff") == 13, "filterCutoff index %d", LaneTargets::indexOf ("filterCutoff"));
+    CHECK (LaneTargets::indexOf ("tempo") == -1 && LaneTargets::indexOf ("") == -1, "tempo / empty must not be targets");
+    for (int L = 1; L <= 5; ++L)
+        for (int s = 1; s <= 8; ++s)
+        {
+            const juce::String id = "lane" + juce::String (L) + "_" + juce::String (s);
+            auto* prm = dynamic_cast<juce::RangedAudioParameter*> (st.getParameter (id));
+            CHECK (prm != nullptr, "%s missing", id.toRawUTF8());
+            if (prm == nullptr) continue;
+            const auto& r = prm->getNormalisableRange();
+            CHECK (r.start == -1.0f && r.end == 1.0f, "%s range %g..%g", id.toRawUTF8(), r.start, r.end);
+            CHECK (std::abs (prm->convertFrom0to1 (prm->getDefaultValue())) < 1e-6f, "%s default not 0", id.toRawUTF8());
+        }
+    const int want[] = { LaneTargets::indexOf ("vco1Wave"), LaneTargets::indexOf ("ringModFreq"), 0, 0, 0 };
+    for (int L = 1; L <= 5; ++L)
+    {
+        const juce::String id = "laneTarget" + juce::String (L);
+        auto* c = dynamic_cast<juce::AudioParameterChoice*> (st.getParameter (id));
+        CHECK (c != nullptr && c->choices.size() == 36, "%s missing or wrong size", id.toRawUTF8());
+        if (c != nullptr) CHECK (c->getIndex() == want[L - 1], "%s default %d want %d", id.toRawUTF8(), c->getIndex(), want[L - 1]);
+        CHECK (st.getParameter ("laneGlide" + juce::String (L)) != nullptr, "laneGlide%d missing", L);
+    }
+    CHECK (st.getParameter ("pitchGlide") != nullptr && st.getParameter ("panGlide") != nullptr, "pitch/pan glide missing");
+    for (auto* gone : { "glide", "seqWave_1", "seqRingMod_1", "seqDelayPitch_1" })
+        CHECK (st.getParameter (gone) == nullptr, "%s still exists", gone);
+    for (size_t i = 1; i < LaneTargets::table.size(); ++i)
+        CHECK (dynamic_cast<juce::AudioParameterFloat*> (st.getParameter (LaneTargets::table[i].paramId)) != nullptr,
+               "target %s is not a float parameter", LaneTargets::table[i].paramId);
+}
+
+static void oldStateLoadsSafely()
+{
+    DFAMSynthAudioProcessor a;
+    juce::MemoryBlock mb;
+    a.getStateInformation (mb);
+    auto xml = juce::AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+    CHECK (xml != nullptr, "no state xml");
+    if (xml == nullptr) return;
+    auto addParam = [&] (const char* id, const char* value)
+    {
+        auto* e = xml->createNewChildElement ("PARAM");
+        e->setAttribute ("id", id);
+        e->setAttribute ("value", value);
+    };
+    addParam ("glide", "0.9");
+    addParam ("seqWave_1", "0.3");
+    addParam ("seqDelayPitch_3", "12");
+    const char* bad[] = { "999", "-5", "nan" };
+    for (int L = 1; L <= 3; ++L)
+        for (auto* e : xml->getChildIterator())
+            if (e->getStringAttribute ("id") == "laneTarget" + juce::String (L))
+                e->setAttribute ("value", bad[L - 1]);
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary (*xml, old);
+
+    DFAMSynthAudioProcessor b;
+    b.setStateInformation (old.getData(), (int) old.getSize());
+    deterministicPatch (b);
+    const auto y = renderProc (b, 2.0);
+    float peak;
+    CHECK (allFiniteAndBelow (y, 1.5f, peak), "after loading a broken old state: peak %g", peak);
+    for (int L = 1; L <= 3; ++L)
+    {
+        const float t = getParam (b, ("laneTarget" + juce::String (L)).toRawUTF8());
+        CHECK (t >= 0.0f && t <= 35.0f && t == std::floor (t), "laneTarget%d = %g after load", L, t);
+    }
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -530,6 +607,8 @@ static const Test tests[] = {
     { "stringNoDcTail", stringNoDcTail },
     { "sustainedDroneCeiling", sustainedDroneCeiling },
     { "editorFitScale", editorFitScale },
+    { "laneParamsExist", laneParamsExist },
+    { "oldStateLoadsSafely", oldStateLoadsSafely },
 };
 
 int main (int argc, char* argv[])

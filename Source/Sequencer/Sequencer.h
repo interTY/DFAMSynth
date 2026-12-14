@@ -26,15 +26,6 @@ public:
     // Set pan for a step (-1 to +1, where -1=left, 0=center, +1=right)
     void setStepPan(int step, float pan);
 
-    // Set wave position for both VCOs per step (0-1)
-    void setStepWave(int step, float wave);
-
-    // Set ring mod frequency multiplier per step (0-1)
-    void setStepRingMod(int step, float amount);
-
-    // Set delay pitch per step (in semitones, for Karplus-Strong tuning)
-    void setStepDelayPitch(int step, float semitones);
-
     // Start/stop the sequencer
     void setRunning(bool shouldRun);
     bool isRunning() const { return running; }
@@ -67,14 +58,8 @@ public:
     // Get the current step's pan (-1 to +1)
     float getCurrentPan() const;
 
-    // Get the current step's wave position (0-1)
-    float getCurrentWave() const;
-
-    // Get the current step's ring mod amount (0-1)
-    float getCurrentRingMod() const;
-
-    // Get the current step's delay pitch (semitones)
-    float getCurrentDelayPitch() const;
+    // Nominal length of one step in samples (without swing)
+    double getSamplesPerStep() const { return samplesPerStep; }
 
 private:
     double sampleRate = 44100.0;
@@ -95,9 +80,6 @@ private:
     std::array<float, NUM_STEPS> stepPitch = {};      // semitones
     std::array<float, NUM_STEPS> stepVelocity = {};   // 0-1
     std::array<float, NUM_STEPS> stepPan = {};        // -1 to +1
-    std::array<float, NUM_STEPS> stepWave = {};       // 0-1 waveform position (both VCOs)
-    std::array<float, NUM_STEPS> stepRingMod = {};    // 0-1 ring mod frequency multiplier
-    std::array<float, NUM_STEPS> stepDelayPitch = {}; // semitones for Karplus-Strong delay tuning
 
     void updateTiming();
 };

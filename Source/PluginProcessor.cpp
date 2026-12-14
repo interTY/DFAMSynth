@@ -40,7 +40,15 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
     tempoParam = apvts.getRawParameterValue("tempo");
     tempoMultParam = apvts.getRawParameterValue("tempoMult");
     seqRunParam = apvts.getRawParameterValue("seqRun");
-    glideParam = apvts.getRawParameterValue("glide");
+    pitchGlideParam = apvts.getRawParameterValue("pitchGlide");
+    panGlideParam = apvts.getRawParameterValue("panGlide");
+    for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
+    {
+        laneTargetParams[(size_t) l] = apvts.getRawParameterValue(LaneTargets::targetParamId(l));
+        laneGlideParams[(size_t) l] = apvts.getRawParameterValue(LaneTargets::glideParamId(l));
+        for (int i = 0; i < 8; ++i)
+            laneStepParams[(size_t) l][(size_t) i] = apvts.getRawParameterValue(LaneTargets::stepParamId(l, i));
+    }
     droneParam = apvts.getRawParameterValue("drone");
     midiHoldParam = apvts.getRawParameterValue("midiHold");
 
@@ -49,9 +57,6 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
         seqPitchParams[i] = apvts.getRawParameterValue("seqPitch" + juce::String(i + 1));
         seqVelParams[i] = apvts.getRawParameterValue("seqVel" + juce::String(i + 1));
         seqPanParams[i] = apvts.getRawParameterValue("seqPan" + juce::String(i + 1));
-        seqWaveParams[i] = apvts.getRawParameterValue("seqWave_" + juce::String(i + 1));
-        seqRingModParams[i] = apvts.getRawParameterValue("seqRingMod_" + juce::String(i + 1));
-        seqDelayPitchParams[i] = apvts.getRawParameterValue("seqDelayPitch_" + juce::String(i + 1));
     }
 
     // Delay
@@ -372,9 +377,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("seqRun", 1), "Seq Run", false));
 
-    // Glide/Portamento: 0 = instant (glide), 1 = very slow (drone)
+    // Lane glides: fraction of a step over which a lane moves to its new value
+    // (0 = jump, 1 = arrives exactly at the end of the step)
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID("glide", 1), "Glide",
+        juce::ParameterID("pitchGlide", 1), "Pitch Glide",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Percent)));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("panGlide", 1), "Pan Glide",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Percent)));
 
     // Drone mode: when ON, envelopes don't retrigger on each step
@@ -402,17 +411,26 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
         juce::ParameterID("seqPan" + num, 1), "Step " + num + " Pan",
         juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Pan)));
 
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID("seqWave_" + num, 1), "Step " + num + " Wave",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.33f, floatAttr(Fmt::Percent))); // default triangle
+    }
 
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID("seqRingMod_" + num, 1), "Step " + num + " Ring Mod",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.5f, floatAttr(Fmt::Percent))); // default middle
+    // Free lanes: each modulates one assignable knob per step, as an offset
+    // around the knob (-1..+1 = -100..+100 % of the knob's range)
+    for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
+    {
+        const juce::String ln (l + 1);
+        for (int i = 0; i < 8; ++i)
+            params.push_back(std::make_unique<juce::AudioParameterFloat>(
+                juce::ParameterID(LaneTargets::stepParamId(l, i), 1), "Lane " + ln + " Step " + juce::String(i + 1),
+                juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Bipolar)));
 
+        const int defaultTarget = l == 0 ? LaneTargets::indexOf("vco1Wave")
+                                : l == 1 ? LaneTargets::indexOf("ringModFreq") : 0;
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID(LaneTargets::targetParamId(l), 1), "Lane " + ln + " Target",
+            LaneTargets::choiceNames(), defaultTarget));
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID("seqDelayPitch_" + num, 1), "Step " + num + " Delay Pitch",
-        juce::NormalisableRange<float>(-24.0f, 48.0f, 0.1f), 0.0f, floatAttr(Fmt::Semis))); // Karplus-Strong tuning (extended for faster delays)
+            juce::ParameterID(LaneTargets::glideParamId(l), 1), "Lane " + ln + " Glide",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Percent)));
     }
 
     // ===== SCALE QUANTIZATION =====
@@ -841,12 +859,6 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         sequencer.setStepPitch(i, quantizedPitch);
         sequencer.setStepVelocity(i, seqVelParams[i]->load());
         sequencer.setStepPan(i, seqPanParams[i]->load());
-        sequencer.setStepWave(i, seqWaveParams[i]->load());
-        sequencer.setStepRingMod(i, seqRingModParams[i]->load());
-        // Also quantize delay pitch to scale
-        float rawDelayPitch = seqDelayPitchParams[i]->load();
-        float quantizedDelayPitch = quantizePitchToScale(rawDelayPitch, scaleType, scaleRoot);
-        sequencer.setStepDelayPitch(i, quantizedDelayPitch);
     }
 
     // Convert semitone pitch to Hz (C2 = 65.41 Hz as base)
@@ -1050,7 +1062,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
             // Apply glide (portamento)
             // glide 0 = instant, glide 1 = very slow (drone-like)
-            float glideAmount = glideParam->load();
+            float glideAmount = pitchGlideParam->load();
             bool droneMode = droneParam->load() > 0.5f;
 
             // In drone mode, force very slow crossfade glide
@@ -1102,9 +1114,8 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
         // Combine VCO wave knobs with sequencer wave modulation
         // Sequencer wave (0-1) adds modulation to the base wave position
-        float seqWaveMod = (sequencer.getCurrentWave() - 0.5f) * 0.5f;  // -0.25 to +0.25 modulation
-        float vco1WaveTarget = std::clamp(vco1Wave + seqWaveMod, 0.0f, 1.0f);
-        float vco2WaveTarget = std::clamp(vco2Wave + seqWaveMod, 0.0f, 1.0f);
+        float vco1WaveTarget = std::clamp(vco1Wave, 0.0f, 1.0f);
+        float vco2WaveTarget = std::clamp(vco2Wave, 0.0f, 1.0f);
 
         // In drone mode, smooth waveform transitions to avoid clicks
         bool droneModeWave = droneParam->load() > 0.5f;
@@ -1231,10 +1242,8 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
         // 1. Calculate Karplus-Strong tuned delay time from sequencer pitch
         // Base frequency C2 = 65.41 Hz, pitch in semitones offsets this
-        float delayPitch = sequencer.getCurrentDelayPitch();
-        const float ksBaseFreq = 65.41f; // C2
-        float ksFreq = ksBaseFreq * std::pow(2.0f, delayPitch / 12.0f);
-        float ksDelayTimeSeconds = 1.0f / ksFreq;
+        const float ksBaseFreq = 65.41f; // C2 (the per-step delay pitch lane is gone)
+        float ksDelayTimeSeconds = 1.0f / ksBaseFreq;
 
         // Combine Karplus-Strong pitch-based delay with base delay time slider
         // Base slider adds offset for fine-tuning or longer echo effects
@@ -1263,9 +1272,8 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         // 2. Apply ring modulator with sequencer modulation
         if (ringModMix > 0.0f)
         {
-            // Sequencer modulates ring mod frequency (0-1 maps to 0.25x to 4x base freq)
-            float seqRingMod = sequencer.getCurrentRingMod();
-            float freqMult = 0.25f + seqRingMod * 3.75f;  // 0.25x to 4x
+            // The knob is the frequency (lanes can modulate it)
+            float freqMult = 1.0f;
             // Apply mod matrix ring freq modulation (±2 octaves)
             freqMult *= std::pow(2.0f, ringFreqMod * 2.0f);
             double modulatedRingInc = ringModPhaseInc * freqMult;

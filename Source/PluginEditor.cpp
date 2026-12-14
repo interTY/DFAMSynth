@@ -22,9 +22,9 @@ namespace
         { "PITCH",     "pitch", "seqPitch",       true,  -24.0f, 24.0f },
         { "VELOCITY",  "vel",   "seqVel",         false,   0.0f,  1.0f },
         { "PAN",       "pan",   "seqPan",         false,  -1.0f,  1.0f },
-        { "WAVE",      "wave",  "seqWave_",       false,   0.0f,  1.0f },
-        { "RING",      "ring",  "seqRingMod_",    false,   0.0f,  1.0f },
-        { "DLY PITCH", "dly",   "seqDelayPitch_", true,  -24.0f, 24.0f },
+        { "LANE 1",    "lane1", "lane1_",         false,  -1.0f,  1.0f },
+        { "LANE 2",    "lane2", "lane2_",         false,  -1.0f,  1.0f },
+        { "LANE 3",    "lane3", "lane3_",         false,  -1.0f,  1.0f },
     };
     constexpr int numLanes = 6;
 }
@@ -323,7 +323,7 @@ private:
     {
         tempoKnob = knob ("tempo", "TEMPO");
         swingKnob = knob ("swing", "SWING");
-        glideKnob = knob ("glide", "GLIDE");
+        glideKnob = knob ("pitchGlide", "GLIDE");
         rateSeg = make<SegmentedControl> (state, "tempoMult", juce::StringArray { "1/4", "1/2", "1x", "2x", "4x" }, "RATE");
         dirSeg = make<SegmentedControl> (state, "seqDirection", juce::StringArray { "FWD", "BWD", "PING" }, "DIRECTION");
         scaleCombo = make<LegendCombo> (state, "scaleType", "SCALE");

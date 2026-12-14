@@ -7,9 +7,6 @@ Sequencer::Sequencer()
     stepPitch.fill(0.0f);
     stepVelocity.fill(0.8f);
     stepPan.fill(0.0f);       // center
-    stepWave.fill(0.33f);     // triangle
-    stepRingMod.fill(0.5f);   // middle frequency
-    stepDelayPitch.fill(0.0f); // C2 base pitch for Karplus-Strong
 }
 
 void Sequencer::prepare(double newSampleRate)
@@ -50,24 +47,6 @@ void Sequencer::setStepPan(int step, float pan)
 {
     if (step >= 0 && step < NUM_STEPS)
         stepPan[step] = std::clamp(pan, -1.0f, 1.0f);
-}
-
-void Sequencer::setStepWave(int step, float wave)
-{
-    if (step >= 0 && step < NUM_STEPS)
-        stepWave[step] = std::clamp(wave, 0.0f, 1.0f);
-}
-
-void Sequencer::setStepRingMod(int step, float amount)
-{
-    if (step >= 0 && step < NUM_STEPS)
-        stepRingMod[step] = std::clamp(amount, 0.0f, 1.0f);
-}
-
-void Sequencer::setStepDelayPitch(int step, float semitones)
-{
-    if (step >= 0 && step < NUM_STEPS)
-        stepDelayPitch[step] = std::clamp(semitones, -24.0f, 48.0f);  // matches parameter range
 }
 
 void Sequencer::setRunning(bool shouldRun)
@@ -206,21 +185,6 @@ float Sequencer::getCurrentVelocity() const
 float Sequencer::getCurrentPan() const
 {
     return stepPan[currentStep];
-}
-
-float Sequencer::getCurrentWave() const
-{
-    return stepWave[currentStep];
-}
-
-float Sequencer::getCurrentRingMod() const
-{
-    return stepRingMod[currentStep];
-}
-
-float Sequencer::getCurrentDelayPitch() const
-{
-    return stepDelayPitch[currentStep];
 }
 
 void Sequencer::updateTiming()
