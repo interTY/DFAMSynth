@@ -52,6 +52,8 @@ namespace
             for (auto* key : { "pitch", "vel", "pan", "lane1", "lane2", "lane3", "lane4", "lane5" })
                 state.state.setProperty (juce::String ("autoRnd_") + key, 0, nullptr);
             state.state.setProperty ("presetName", name, nullptr);
+            for (auto* key : { "beatKick", "beatSnare", "beatPattern", "beatStyle", "beatDrums", "beatSnareLane4", "beatSnareLane5" })
+                state.state.removeProperty (key, nullptr);
 
             set ("seqPitchMod", 0.0f);   // sequencer pitch -> both VCOs
             set ("seqDirection", 0.0f);
@@ -103,6 +105,151 @@ namespace
     const BeatStyle basicBeat { "Basic", 2, false, { "K9", "H9", "S9", "H9", "K9", "H9", "S9", "H9" },
                                      0.50f, 0.54f, 0.30f, 0.65f, 0.00f, 0.20f, 0.10f, 0.05f, 0.10f };
 
+    // Tunings (sequencer semitones) of the drums of one kit
+    struct Drums
+    {
+        float kick = 0.0f, snare = 14.0f, hat = 24.0f, open = 20.0f;
+        float toms[3] { 3.0f, 7.0f, 10.0f };
+
+        juce::String toString() const
+        {
+            return juce::String (kick) + " " + juce::String (snare) + " " + juce::String (hat) + " " + juce::String (open) + " "
+                 + juce::String (toms[0]) + " " + juce::String (toms[1]) + " " + juce::String (toms[2]);
+        }
+        static bool fromString (const juce::String& s, Drums& d)
+        {
+            juce::StringArray t;
+            t.addTokens (s, " ", "");
+            if (t.size() != 7) return false;
+            d = { t[0].getFloatValue(), t[1].getFloatValue(), t[2].getFloatValue(), t[3].getFloatValue(),
+                  { t[4].getFloatValue(), t[5].getFloatValue(), t[6].getFloatValue() } };
+            return true;
+        }
+    };
+
+    char pickWeighted (const char* spec, juce::Random& rng);
+
+    void rollPattern (const BeatStyle& style, juce::Random& rng, char* pattern)
+    {
+        // weighted per-step choices, at least 4 hits
+        for (int attempt = 0; attempt < 20; ++attempt)
+        {
+            int hits = 0;
+            for (int i = 0; i < 8; ++i)
+            {
+                pattern[i] = pickWeighted (style.steps[i], rng);
+                hits += pattern[i] != '-';
+            }
+            if (hits >= 4) break;
+        }
+    }
+
+    // Pitch, velocity and pan of steps 1-8 from a pattern; waveSteps gets a
+    // per-hit VCO1 WAVE offset (used if a free lane plays VCO1 WAVE)
+    void writeHits (Writer& w, const char* pattern, const Drums& d, float* waveSteps)
+    {
+        bool hatAlt = false;
+        for (int i = 0; i < 8; ++i)
+        {
+            float pitch = d.hat, vel = 0.0f, pan = 0.0f, wave = 0.5f;
+            const bool onBeat = (i % 2) == 0;
+            switch (pattern[i])
+            {
+                case 'K': pitch = d.kick;  vel = w.range (0.92f, 1.0f);  wave = w.range (0.3f, 0.45f); break;
+                case 'S': pitch = d.snare; vel = w.range (0.8f, 0.92f);  wave = w.range (0.55f, 0.7f); break;
+                case 'G': pitch = d.snare; vel = w.range (0.24f, 0.34f); wave = w.range (0.55f, 0.7f);
+                          pan = w.range (-0.2f, 0.2f); break;
+                case 'H': pitch = d.hat;   vel = (onBeat ? w.range (0.42f, 0.52f) : w.range (0.3f, 0.4f));
+                          pan = hatAlt ? 0.28f : -0.28f; hatAlt = ! hatAlt; wave = w.range (0.75f, 1.0f); break;
+                case 'O': pitch = d.open;  vel = w.range (0.5f, 0.65f);  pan = hatAlt ? -0.2f : 0.2f;
+                          wave = w.range (0.8f, 1.0f); break;
+                case 'C': pitch = 24.0f;   vel = w.range (0.16f, 0.24f); pan = w.range (-0.5f, 0.5f);
+                          wave = 1.0f; break;
+                case 'T':
+                {
+                    const int t = w.rng.nextInt (3);
+                    pitch = d.toms[t]; vel = w.range (0.6f, 0.85f); pan = (float) (t - 1) * 0.3f;
+                    wave = w.range (0.35f, 0.55f);
+                    break;
+                }
+                default: break;  // rest: silent trigger
+            }
+            w.step ("seqPitch", i, pitch);
+            w.step ("seqVel", i, vel);
+            w.step ("seqPan", i, pan);
+            waveSteps[i] = (wave - 0.5f) * 0.5f;
+        }
+    }
+
+    // The current pattern and drum tunings. A beat remembers both; for an older
+    // beat preset the tunings come from its steps, for any other patch both do
+    // (lowest step = kick, highest = hat, the rest snares, silent steps rests).
+    juce::String currentBeat (APVTS& state, Drums& d)
+    {
+        auto stepParam = [&state] (const char* prefix, int i)
+        {
+            auto* v = state.getRawParameterValue (prefix + juce::String (i + 1));
+            return v != nullptr ? v->load() : 0.0f;
+        };
+        const auto stored = state.state.getProperty ("beatPattern").toString();
+        const bool haveDrums = Drums::fromString (state.state.getProperty ("beatDrums").toString(), d);
+        if (stored.length() == 8)
+        {
+            if (! haveDrums)
+            {
+                int tom = 0;
+                juce::Array<float> tomPitches;
+                bool seen[128] = {};
+                for (int i = 0; i < 8; ++i)
+                {
+                    const float p = stepParam ("seqPitch", i);
+                    const char c = (char) stored[i];
+                    const bool first = ! seen[(unsigned char) c];
+                    seen[(unsigned char) c] = true;
+                    if (c == 'K' && first) d.kick = p;
+                    if ((c == 'S' || c == 'G') && first) d.snare = p;
+                    if (c == 'H' && first) d.hat = p;
+                    if (c == 'O' && first) d.open = p;
+                    if (c == 'T' && ! tomPitches.contains (p)) tomPitches.add (p);
+                }
+                for (auto p : tomPitches) if (tom < 3) d.toms[tom++] = p;
+                for (; tom < 3; ++tom) d.toms[tom] = d.kick + (float) (tom * 4 + 3);
+            }
+            return stored;
+        }
+
+        juce::String pattern;
+        float lo = 1.0e9f, hi = -1.0e9f;
+        for (int i = 0; i < 8; ++i)
+            if (stepParam ("seqVel", i) > 0.05f)
+            {
+                lo = std::min (lo, stepParam ("seqPitch", i));
+                hi = std::max (hi, stepParam ("seqPitch", i));
+            }
+        if (lo > hi) return "KHSHKHSH";   // silent patch: the plainest beat on default tunings
+        d.kick = lo;
+        d.hat = hi > lo ? hi : lo + 24.0f;
+        d.open = std::max (d.kick + 1.0f, d.hat - 4.0f);
+        d.snare = std::round ((d.kick + d.hat) * 0.5f);
+        for (int t = 0; t < 3; ++t) d.toms[t] = d.kick + (float) (t * 4 + 3);
+        for (int i = 0; i < 8; ++i)
+        {
+            const float p = stepParam ("seqPitch", i);
+            if (stepParam ("seqVel", i) <= 0.05f) pattern << '-';
+            else if (p == lo)                     pattern << 'K';
+            else if (p == hi)                     pattern << 'H';
+            else { pattern << 'S'; d.snare = p; }
+        }
+        return pattern;
+    }
+
+    const BeatStyle* findStyle (const juce::String& name)
+    {
+        for (auto& s : beatStyles)
+            if (name == s.name) return &s;
+        return name == basicBeat.name ? &basicBeat : nullptr;
+    }
+
     char pickWeighted (const char* spec, juce::Random& rng)
     {
         juce::StringArray opts;
@@ -135,6 +282,7 @@ namespace
         w.set (LaneTargets::targetParamId (lane), (float) LaneTargets::indexOf (target));
         w.set (LaneTargets::glideParamId (lane), 0.0f);
         w.set (LaneTargets::lenParamId (lane), 8.0f);
+        w.state.state.setProperty ("beatSnareLane" + juce::String (lane + 1), value, nullptr);   // RANDOM RHYTHM reuses it
         for (int s = 0; s < 16; ++s)
         {
             const char c = pattern[s % 8];
@@ -201,86 +349,148 @@ namespace
 
 namespace
 {
-    void beatInStyle (APVTS& state, juce::Random& rng, const BeatStyle& style, const juce::String& namePrefix);
+    // fixedPattern / fixedGrid: RANDOM KIT keeps the rhythm (nullptr / -1: roll it)
+    void beatInStyle (APVTS& state, juce::Random& rng, const BeatStyle& style, const juce::String& namePrefix,
+                      const char* fixedPattern = nullptr, int fixedGrid = -1);
+
+    juce::String namePrefixOf (const BeatStyle& style)
+    {
+        return &style == &basicBeat ? juce::String (style.name) : juce::String ("Beat: ") + style.name;
+    }
 }
 
 void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
 {
     const auto& style = beatStyles[rng.nextInt (juce::numElementsInArray (beatStyles))];
-    beatInStyle (state, rng, style, juce::String ("Beat: ") + style.name);
+    beatInStyle (state, rng, style, namePrefixOf (style));
 }
 
 void Randomizer::randomizeBasicBeat (APVTS& state, juce::Random& rng)
 {
-    beatInStyle (state, rng, basicBeat, basicBeat.name);
+    beatInStyle (state, rng, basicBeat, namePrefixOf (basicBeat));
+}
+
+void Randomizer::randomizeRhythm (APVTS& state, juce::Random& rng)
+{
+    Writer w { state, rng };
+    Drums d;
+    const auto oldPattern = currentBeat (state, d);
+
+    // the beat's own style; Basic has only one rhythm, so it (and a patch that
+    // never was a beat) gets a style from the RANDOM BEAT pool
+    const auto storedName = state.state.getProperty ("beatStyle").toString();
+    const BeatStyle* style = findStyle (storedName);
+    if (style == nullptr || style == &basicBeat)
+        style = &beatStyles[rng.nextInt (juce::numElementsInArray (beatStyles))];
+
+    char pattern[8];
+    for (int attempt = 0; attempt < 12; ++attempt)
+    {
+        rollPattern (*style, rng, pattern);
+        if (juce::String (pattern, 8) != oldPattern) break;
+    }
+
+    float waveSteps[8] = {};
+    writeHits (w, pattern, d, waveSteps);
+    for (auto* prefix : { "seqPitch", "seqVel", "seqPan" })
+        copyFirstEight (w, prefix);
+
+    // lanes that follow the hits: a free lane on VCO1 WAVE, the snare lanes L4/L5
+    for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
+    {
+        const int target = (int) w.get (LaneTargets::targetParamId (l).toRawUTF8());
+        if (target == 0) continue;
+        if (l < kNumRandomLanes && target == LaneTargets::indexOf ("vco1Wave"))
+        {
+            for (int i = 0; i < 16; ++i)
+                w.set (LaneTargets::stepParamId (l, i), juce::jlimit (-0.3f, 0.3f, waveSteps[i % 8]));
+        }
+        else if (l >= kNumRandomLanes && state.state.hasProperty ("beatSnare"))   // a beat: L4/L5 shape its snare
+        {
+            // the snare amount of the recipe; older presets: the strongest step
+            float amount = (float) state.state.getProperty ("beatSnareLane" + juce::String (l + 1), 0.0f);
+            for (int i = 0; i < 16 && ! state.state.hasProperty ("beatSnareLane" + juce::String (l + 1)); ++i)
+            {
+                const float v = w.get (LaneTargets::stepParamId (l, i).toRawUTF8());
+                if (std::abs (v) > std::abs (amount)) amount = v;
+            }
+            if (amount == 0.0f) continue;
+            for (int i = 0; i < 16; ++i)
+            {
+                const char c = pattern[i % 8];
+                w.set (LaneTargets::stepParamId (l, i), c == 'S' ? amount : (c == 'G' ? 0.7f * amount : 0.0f));
+            }
+        }
+    }
+
+    state.state.setProperty ("beatPattern", juce::String (pattern, 8), nullptr);
+    state.state.setProperty ("beatStyle", style->name, nullptr);
+    state.state.setProperty ("beatDrums", d.toString(), nullptr);
+    if (storedName == basicBeat.name)   // no longer the Basic rhythm
+    {
+        const auto name = state.state.getProperty ("presetName").toString();
+        state.state.setProperty ("presetName", namePrefixOf (*style) + name.fromFirstOccurrenceOf (basicBeat.name, false, false), nullptr);
+    }
+}
+
+void Randomizer::randomizeKit (APVTS& state, juce::Random& rng)
+{
+    Drums unused;
+    const auto pattern = currentBeat (state, unused);
+    const BeatStyle* style = findStyle (state.state.getProperty ("beatStyle").toString());
+    if (style == nullptr)
+        style = &beatStyles[rng.nextInt (juce::numElementsInArray (beatStyles))];
+
+    // the rhythm: kept as it is
+    juce::StringArray keepIds { "tempo", "tempoMult", "swing", "seqDirection", "lenPitch", "lenVel", "lenPan" };
+    for (int i = 1; i <= 16; ++i)
+    {
+        keepIds.add ("seqVel" + juce::String (i));
+        keepIds.add ("seqPan" + juce::String (i));
+    }
+    juce::Array<float> kept;
+    for (auto& id : keepIds)
+        kept.add (state.getRawParameterValue (id)->load());
+
+    beatInStyle (state, rng, *style, namePrefixOf (*style), pattern.toRawUTF8(), (int) kept[1]);
+
+    Writer w { state, rng };
+    for (int k = 0; k < keepIds.size(); ++k)
+        w.set (keepIds[k].toRawUTF8(), kept[k]);
 }
 
 namespace
 {
-void beatInStyle (APVTS& state, juce::Random& rng, const BeatStyle& style, const juce::String& namePrefix)
+void beatInStyle (APVTS& state, juce::Random& rng, const BeatStyle& style, const juce::String& namePrefix,
+                  const char* fixedPattern, int fixedGrid)
 {
     Writer w { state, rng };
     w.common (namePrefix);
 
     // ---- Pattern: weighted per-step choices, at least 4 hits, step 1 is a kick
     char pattern[8];
-    for (int attempt = 0; attempt < 20; ++attempt)
-    {
-        int hits = 0;
-        for (int i = 0; i < 8; ++i)
-        {
-            pattern[i] = pickWeighted (style.steps[i], rng);
-            hits += pattern[i] != '-';
-        }
-        if (hits >= 4) break;
-    }
+    if (fixedPattern != nullptr) std::copy (fixedPattern, fixedPattern + 8, pattern);
+    else                         rollPattern (style, rng, pattern);
 
     // ---- One sound per drum; toms get 2-3 tunings so tom runs are melodic
-    const float kickPitch  = (float) w.pick ({ -5, -4, -3, -2, 0 });
+    Drums d;
+    d.kick = (float) w.pick ({ -5, -4, -3, -2, 0 });
     static const char* snareTypes[] = { "DRY", "CLAP", "METAL", "DULL", "SIZZLE" };
     const int snare = rng.nextInt (5);
-    const float snarePitch = snare == 3 ? (float) w.pick ({ 5, 7, 8, 9 }) : (float) w.pick ({ 12, 14, 15, 17 });
-    const float hatPitch   = (float) w.pick ({ 23, 24 });
-    const float openPitch  = (float) w.pick ({ 19, 20, 21 });
+    d.snare = snare == 3 ? (float) w.pick ({ 5, 7, 8, 9 }) : (float) w.pick ({ 12, 14, 15, 17 });
+    d.hat   = (float) w.pick ({ 23, 24 });
+    d.open  = (float) w.pick ({ 19, 20, 21 });
     const int tomBase = w.pick ({ 2, 3, 5 });
-    const float toms[] = { (float) tomBase, (float) (tomBase + w.pick ({ 3, 4, 5 })), (float) (tomBase + w.pick ({ 7, 8, 10 })) };
+    d.toms[0] = (float) tomBase;
+    d.toms[1] = (float) (tomBase + w.pick ({ 3, 4, 5 }));
+    d.toms[2] = (float) (tomBase + w.pick ({ 7, 8, 10 }));
+    const float hatPitch = d.hat;
 
     const bool ks = w.chance (style.ksChance);   // tuned Karplus-Strong resonance on the delay
     const bool ring = w.chance (style.ringChance);
 
-    bool hatAlt = false;
     float waveSteps[8] = {};
-    for (int i = 0; i < 8; ++i)
-    {
-        float pitch = hatPitch, vel = 0.0f, pan = 0.0f, wave = 0.5f;
-        const bool onBeat = (i % 2) == 0;
-        switch (pattern[i])
-        {
-            case 'K': pitch = kickPitch;  vel = w.range (0.92f, 1.0f);  wave = w.range (0.3f, 0.45f); break;
-            case 'S': pitch = snarePitch; vel = w.range (0.8f, 0.92f);  wave = w.range (0.55f, 0.7f); break;
-            case 'G': pitch = snarePitch; vel = w.range (0.24f, 0.34f); wave = w.range (0.55f, 0.7f);
-                      pan = w.range (-0.2f, 0.2f); break;
-            case 'H': pitch = hatPitch;   vel = (onBeat ? w.range (0.42f, 0.52f) : w.range (0.3f, 0.4f));
-                      pan = hatAlt ? 0.28f : -0.28f; hatAlt = ! hatAlt; wave = w.range (0.75f, 1.0f); break;
-            case 'O': pitch = openPitch;  vel = w.range (0.5f, 0.65f);  pan = hatAlt ? -0.2f : 0.2f;
-                      wave = w.range (0.8f, 1.0f); break;
-            case 'C': pitch = 24.0f;      vel = w.range (0.16f, 0.24f); pan = w.range (-0.5f, 0.5f);
-                      wave = 1.0f; break;
-            case 'T':
-            {
-                const int t = rng.nextInt (3);
-                pitch = toms[t]; vel = w.range (0.6f, 0.85f); pan = (float) (t - 1) * 0.3f;
-                wave = w.range (0.35f, 0.55f);
-                break;
-            }
-            default: break;  // rest: silent trigger
-        }
-        w.step ("seqPitch", i, pitch);
-        w.step ("seqVel", i, vel);
-        w.step ("seqPan", i, pan);
-        waveSteps[i] = (wave - 0.5f) * 0.5f;   // used if a free lane rolls VCO1 WAVE
-        // Karplus-Strong tuned an octave above each hit: pitched, ringing tails
-    }
+    writeHits (w, pattern, d, waveSteps);
 
     // ---- Voice
     const bool industrial = juce::String (style.name) == "Industrial";
@@ -313,7 +523,8 @@ void beatInStyle (APVTS& state, juce::Random& rng, const BeatStyle& style, const
     static const char* kickTypes[] = { "BOOM", "PUNCH", "CLICK", "GRIT", "THUD" };
     const int kick = industrial ? w.pick ({ 0, 1, 2, 3, 3, 4 }) : rng.nextInt (5);
     // grid now (BOOM wants room: 8ths where the style allows either grid)
-    const int grid = style.gridChoice ? ((kick == 0 || w.chance (0.5f)) ? mult1x : mult2x) : style.grid;
+    const int grid = fixedGrid >= 0 ? fixedGrid
+                   : (style.gridChoice ? ((kick == 0 || w.chance (0.5f)) ? mult1x : mult2x) : style.grid);
     switch (kick)
     {
         case 0:  // BOOM: 808-style, sine, long, gentle sweep
@@ -509,6 +720,8 @@ void beatInStyle (APVTS& state, juce::Random& rng, const BeatStyle& style, const
     state.state.setProperty ("beatKick", kickTypes[kick], nullptr);
     state.state.setProperty ("beatSnare", snareTypes[snare], nullptr);
     state.state.setProperty ("beatPattern", juce::String (pattern, 8), nullptr);
+    state.state.setProperty ("beatStyle", style.name, nullptr);
+    state.state.setProperty ("beatDrums", d.toString(), nullptr);
     const bool hasSnare = juce::String (pattern, 8).containsAnyOf ("SG");   // name only the drums that play
     state.state.setProperty ("presetName", namePrefix + " / " + kickTypes[kick] + (hasSnare ? juce::String (" + ") + snareTypes[snare] : juce::String()), nullptr);
     for (auto* id : { "lenPitch", "lenVel", "lenPan" })

@@ -33,6 +33,78 @@ namespace Theme
         return juce::Font (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain));
     }
 
+    // Icons for the random buttons: a die, plus what it rolls (drum = beat,
+    // note = groove, step row = rhythm, knob = kit)
+    inline void drawDie (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c)
+    {
+        r = r.withSizeKeepingCentre (std::min (r.getWidth(), r.getHeight()), std::min (r.getWidth(), r.getHeight()));
+        g.setColour (c);
+        g.drawRoundedRectangle (r.reduced (0.75f), r.getWidth() * 0.22f, 1.4f);
+        const float d = std::max (2.2f, r.getWidth() * 0.2f), q = r.getWidth() * 0.26f;
+        const auto ctr = r.getCentre();
+        for (auto o : { juce::Point<float> (-q, -q), juce::Point<float> (q, -q), juce::Point<float> (0, 0),
+                        juce::Point<float> (-q, q), juce::Point<float> (q, q) })
+            g.fillEllipse (juce::Rectangle<float> (d, d).withCentre (ctr + o));
+    }
+
+    inline void drawIcon (juce::Graphics& g, const juce::String& name, juce::Rectangle<float> r, juce::Colour c)
+    {
+        if (name == "dice")
+        {
+            drawDie (g, r.withSizeKeepingCentre (std::min (r.getHeight(), 16.0f), std::min (r.getHeight(), 16.0f)), c);
+            return;
+        }
+        const float s = std::min (r.getHeight(), 17.0f);
+        auto both = r.withSizeKeepingCentre (2.0f * s + 4.0f, s);
+        drawDie (g, both.removeFromLeft (s).reduced (0.5f), c.withAlpha (0.85f));
+        both.removeFromLeft (4.0f);
+        auto a = both;
+        g.setColour (c);
+        if (name == "beat")   // drum, side view
+        {
+            auto body = a.reduced (1.0f, 2.5f);
+            const float eh = body.getHeight() * 0.36f;
+            g.drawEllipse (body.withHeight (eh), 1.3f);
+            g.drawLine (body.getX(), body.getY() + eh * 0.5f, body.getX(), body.getBottom() - eh * 0.5f, 1.3f);
+            g.drawLine (body.getRight(), body.getY() + eh * 0.5f, body.getRight(), body.getBottom() - eh * 0.5f, 1.3f);
+            juce::Path bottom;
+            bottom.addCentredArc (body.getCentreX(), body.getBottom() - eh * 0.5f, body.getWidth() * 0.5f, eh * 0.5f, 0.0f,
+                                  juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi * 3.0f, true);
+            g.strokePath (bottom, juce::PathStrokeType (1.3f));
+        }
+        else if (name == "groove")   // eighth note
+        {
+            const float hw = a.getWidth() * 0.42f, hh = a.getHeight() * 0.3f;
+            const auto head = juce::Rectangle<float> (hw, hh).withBottomY (a.getBottom()).withX (a.getX() + 1.0f);
+            g.fillEllipse (head);
+            const float sx = head.getRight() - 0.8f;
+            g.drawLine (sx, head.getCentreY(), sx, a.getY() + 0.5f, 1.4f);
+            juce::Path flag;
+            flag.startNewSubPath (sx, a.getY() + 0.5f);
+            flag.quadraticTo (sx + a.getWidth() * 0.45f, a.getY() + a.getHeight() * 0.3f, sx + a.getWidth() * 0.3f, a.getY() + a.getHeight() * 0.6f);
+            g.strokePath (flag, juce::PathStrokeType (1.4f));
+        }
+        else if (name == "rhythm")   // a step row: hits and rests
+        {
+            const float cell = (a.getWidth() + 2.0f) / 3.0f;
+            const bool on[] = { true, false, true };
+            for (int i = 0; i < 3; ++i)
+            {
+                auto b = juce::Rectangle<float> (cell - 1.6f, a.getHeight() * 0.62f).withCentre ({ a.getX() - 1.0f + cell * (i + 0.5f), a.getCentreY() });
+                if (on[i]) g.fillRoundedRectangle (b, 1.0f);
+                else       g.drawRoundedRectangle (b.reduced (0.5f), 1.0f, 1.0f);
+            }
+        }
+        else if (name == "kit")   // a knob: the sound
+        {
+            auto k = a.withSizeKeepingCentre (a.getHeight() - 2.0f, a.getHeight() - 2.0f);
+            g.drawEllipse (k, 1.4f);
+            const float ang = -2.3f;   // pointer at about 8 o'clock -> 1 o'clock
+            const auto ctr = k.getCentre();
+            g.drawLine (ctr.x, ctr.y, ctr.x + std::sin (ang + 3.0f) * k.getWidth() * 0.4f, ctr.y - std::cos (ang + 3.0f) * k.getWidth() * 0.4f, 1.6f);
+        }
+    }
+
     // Small caps legend with a little tracking
     inline juce::Font legend (float size = 10.5f)
     {
@@ -201,6 +273,19 @@ public:
         g.fillRoundedRectangle (r, 5.0f);
         g.setColour (on ? onCol.brighter (0.2f) : (over ? edge.brighter (0.4f) : edge));
         g.drawRoundedRectangle (r, 5.0f, 1.0f);
+    }
+
+    void drawButtonText (juce::Graphics& g, juce::TextButton& b, bool over, bool down) override
+    {
+        const auto icon = b.getProperties()["icon"].toString();
+        if (icon.isEmpty())
+        {
+            juce::LookAndFeel_V4::drawButtonText (g, b, over, down);
+            return;
+        }
+        const auto col = b.getProperties().contains ("accent") ? (over || down ? Theme::accentHi : Theme::accent)
+                                                               : (over || down ? Theme::text : Theme::text.withAlpha (0.78f));
+        Theme::drawIcon (g, icon, b.getLocalBounds().toFloat().reduced (3.0f), col);
     }
 
     juce::Font getTextButtonFont (juce::TextButton&, int h) override

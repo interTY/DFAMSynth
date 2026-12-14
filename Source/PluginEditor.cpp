@@ -341,7 +341,7 @@ private:
     ToggleChip* playChip = nullptr;
     ToggleChip* hostSyncChip = nullptr;
     juce::TextButton trigButton { "TRIG" }, advButton { "ADV" };
-    juce::TextButton beatButton { "RANDOM BEAT" }, grooveButton { "RANDOM GROOVE" };
+    juce::TextButton beatButton, grooveButton, rhythmButton, kitButton;   // icons
     Led stepLed;
     juce::String shownPresetName;
     std::unique_ptr<juce::AlertWindow> dialog;   // owned here so it can't outlive the editor
@@ -414,12 +414,19 @@ private:
         advButton.onClick = [this] { proc.advanceManual(); };
         addAndMakeVisible (trigButton);
         addAndMakeVisible (advButton);
-        beatButton.setTooltip ("Randomize the whole patch into a drum beat: kicks, snares, hats, short decays");
-        grooveButton.setTooltip ("Randomize the whole patch into a rhythmic bassline, in a random key");
+        beatButton.setTooltip ("RANDOM BEAT: the whole patch becomes a new drum beat (rhythm and kit)");
+        rhythmButton.setTooltip ("RANDOM RHYTHM: new rhythm, same kit (drums, tunings and sound stay)");
+        kitButton.setTooltip ("RANDOM KIT: new kit, same rhythm (pattern, accents, tempo and swing stay)");
+        grooveButton.setTooltip ("RANDOM GROOVE: the whole patch becomes a rhythmic bassline, in a random key");
         beatButton.onClick = [this] { Randomizer::randomizeBeat (state, rng); };
+        rhythmButton.onClick = [this] { Randomizer::randomizeRhythm (state, rng); };
+        kitButton.onClick = [this] { Randomizer::randomizeKit (state, rng); };
         grooveButton.onClick = [this] { Randomizer::randomizeGroove (state, rng); };
-        for (auto* b : { &beatButton, &grooveButton })
+        for (auto [b, name, icon] : { std::tuple { &beatButton, "randomBeat", "beat" }, std::tuple { &rhythmButton, "randomRhythm", "rhythm" },
+                                      std::tuple { &kitButton, "randomKit", "kit" }, std::tuple { &grooveButton, "randomGroove", "groove" } })
         {
+            b->setName (name);
+            b->getProperties().set ("icon", icon);
             b->getProperties().set ("accent", true);
             addAndMakeVisible (b);
         }
@@ -533,7 +540,8 @@ private:
             addAndMakeVisible (*lengthBoxes[(size_t) l]);
             addAndMakeVisible (*lanes.back());
 
-            rndButtons[(size_t) l] = std::make_unique<juce::TextButton> ("RND");
+            rndButtons[(size_t) l] = std::make_unique<juce::TextButton>();
+            rndButtons[(size_t) l]->getProperties().set ("icon", "dice");
             rndButtons[(size_t) l]->setTooltip ("Randomize this lane");
             rndButtons[(size_t) l]->onClick = [this, l] { randomizeLane (l); };
             addAndMakeVisible (*rndButtons[(size_t) l]);
@@ -606,8 +614,10 @@ private:
         place (prevButton, 28);
 
         // Randomizers next to the logo
-        beatButton.setBounds (222, y, 118, h);
-        grooveButton.setBounds (346, y, 130, h);
+        beatButton.setBounds (222, y, 46, h);     // beat, then its two halves
+        rhythmButton.setBounds (272, y, 46, h);
+        kitButton.setBounds (322, y, 46, h);
+        grooveButton.setBounds (384, y, 46, h);
 
         // Transport
         int tx = 496;

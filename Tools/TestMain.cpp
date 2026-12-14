@@ -2331,6 +2331,198 @@ static void basicBeatKits()
     CHECK (kicks.size() >= 4 && snares.size() >= 4, "only %d kick / %d snare types over 30 kits", kicks.size(), snares.size());
 }
 
+// ---- RANDOM RHYTHM / RANDOM KIT -------------------------------------------------
+
+static void rollBeat (DFAMSynthAudioProcessor& p, int seed)
+{
+    juce::Random rng (seed * 0x9E3779B97F4A7C15LL + 777);
+    Randomizer::randomizeBeat (p.getAPVTS(), rng);
+}
+
+static bool isSeqStep (const juce::String& id)
+{
+    return id.startsWith ("seqPitch") || id.startsWith ("seqVel") || id.startsWith ("seqPan");
+}
+
+// pitch of every hit matches its drum letter: same letter, same pitch; kick lowest
+static bool hitsConsistent (DFAMSynthAudioProcessor& p, const juce::String& pattern)
+{
+    std::map<char, float> pitchOf;
+    for (int i = 0; i < 16; ++i)
+    {
+        const char c = (char) pattern[i % 8];
+        const float pitch = getParam (p, ("seqPitch" + juce::String (i + 1)).toRawUTF8());
+        const float vel = getParam (p, ("seqVel" + juce::String (i + 1)).toRawUTF8());
+        if (c == '-') { if (vel > 0.001f) return false; continue; }
+        if (c == 'T') continue;   // three tom tunings
+        if (pitchOf.count (c) && pitchOf[c] != pitch) return false;
+        pitchOf[c] = pitch;
+    }
+    for (auto& [c, pitch] : pitchOf)
+        if (c != 'K' && pitchOf.count ('K') && pitch <= pitchOf['K']) return false;
+    return true;
+}
+
+static void randomRhythmKeepsKit()
+{
+    int changed = 0;
+    for (int seed = 1; seed <= 30; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        rollBeat (p, seed);
+        const auto before = prop (p, "beatPattern");
+        std::map<juce::String, float> snap;
+        for (auto* prm : p.getParameters())
+            if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (prm))
+                snap[r->getParameterID()] = r->getValue();
+        const float kick = getParam (p, "seqPitch1");
+        const auto name = prop (p, "presetName");
+
+        juce::Random rng (seed);
+        Randomizer::randomizeRhythm (p.getAPVTS(), rng);
+        const auto after = prop (p, "beatPattern");
+        changed += after != before;
+        CHECK (after.length() == 8 && after[0] == 'K', "seed %d pattern %s", seed, after.toRawUTF8());
+        CHECK (hitsConsistent (p, after), "seed %d: hits do not follow pattern %s", seed, after.toRawUTF8());
+        CHECK (getParam (p, "seqPitch1") == kick, "seed %d: kick retuned", seed);
+        CHECK (prop (p, "presetName") == name, "seed %d: name changed", seed);
+
+        for (auto* prm : p.getParameters())
+            if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (prm))
+            {
+                const auto id = r->getParameterID();
+                if (isSeqStep (id) || (id.startsWith ("lane") && id.contains ("_"))) continue;   // rhythm + lane steps that follow it
+                CHECK (r->getValue() == snap[id], "seed %d: %s changed", seed, id.toRawUTF8());
+            }
+
+        // snare lanes follow the new snare steps
+        for (int lane : { 3, 4 })
+        {
+            if ((int) getParam (p, LaneTargets::targetParamId (lane).toRawUTF8()) == 0) continue;
+            for (int s = 0; s < 8; ++s)
+            {
+                const float v = getParam (p, LaneTargets::stepParamId (lane, s).toRawUTF8());
+                const bool snareStep = after[s] == 'S' || after[s] == 'G';
+                CHECK ((v != 0.0f) == snareStep, "seed %d lane %d step %d: %f on '%c'", seed, lane, s, v, (char) after[s]);
+            }
+        }
+    }
+    CHECK (changed >= 28, "pattern changed only %d/30 times", changed);
+}
+
+static void randomKitKeepsRhythm()
+{
+    juce::StringArray kits;
+    for (int seed = 1; seed <= 30; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        rollBeat (p, seed);
+        const auto pattern = prop (p, "beatPattern");
+        std::map<juce::String, float> keep;
+        for (auto* id : { "tempo", "tempoMult", "swing" })
+            keep[id] = getParam (p, id);
+        for (int i = 1; i <= 16; ++i)
+            for (auto* pre : { "seqVel", "seqPan" })
+                keep[pre + juce::String (i)] = getParam (p, (pre + juce::String (i)).toRawUTF8());
+        const auto kitBefore = prop (p, "beatKick") + prop (p, "beatSnare") + juce::String (getParam (p, "vcaDecay"));
+
+        juce::Random rng (seed + 100);
+        Randomizer::randomizeKit (p.getAPVTS(), rng);
+        CHECK (prop (p, "beatPattern") == pattern, "seed %d: pattern %s -> %s", seed, pattern.toRawUTF8(), prop (p, "beatPattern").toRawUTF8());
+        for (auto& [id, v] : keep)
+            CHECK (getParam (p, id.toRawUTF8()) == v, "seed %d: %s changed", seed, id.toRawUTF8());
+        CHECK (hitsConsistent (p, pattern), "seed %d: hits do not follow pattern", seed);
+        kits.addIfNotAlreadyThere (prop (p, "beatKick") + prop (p, "beatSnare") + juce::String (getParam (p, "vcaDecay")));
+        CHECK (kits.size() > 0 && kitBefore.isNotEmpty(), "");
+    }
+    CHECK (kits.size() >= 20, "only %d different kits over 30 rolls", kits.size());
+}
+
+// Beats saved before the kit was remembered: RHYTHM takes the drum tunings from the steps
+static void randomRhythmOnOldBeatPreset()
+{
+    DFAMSynthAudioProcessor p;
+    rollBeat (p, 5);
+    const auto pattern = prop (p, "beatPattern");
+    std::map<char, float> pitchOf;
+    for (int i = 0; i < 8; ++i)
+        pitchOf[(char) pattern[i]] = getParam (p, ("seqPitch" + juce::String (i + 1)).toRawUTF8());
+    p.getAPVTS().state.removeProperty ("beatDrums", nullptr);
+    p.getAPVTS().state.removeProperty ("beatStyle", nullptr);
+
+    juce::Random rng (3);
+    Randomizer::randomizeRhythm (p.getAPVTS(), rng);
+    const auto after = prop (p, "beatPattern");
+    CHECK (hitsConsistent (p, after), "hits do not follow %s", after.toRawUTF8());
+    for (int i = 0; i < 8; ++i)
+        if (pitchOf.count ((char) after[i]) && after[i] != 'T' && after[i] != '-')
+            CHECK (getParam (p, ("seqPitch" + juce::String (i + 1)).toRawUTF8()) == pitchOf[(char) after[i]],
+                   "step %d '%c' not the old tuning", i + 1, (char) after[i]);
+}
+
+// A patch that never was a beat (groove, init): no crash, a drum pattern on its own tunings
+static void randomRhythmAndKitOnGroove()
+{
+    DFAMSynthAudioProcessor p;
+    juce::Random g (9);
+    Randomizer::randomizeGroove (p.getAPVTS(), g);
+    CHECK (prop (p, "beatPattern").isEmpty(), "groove left a beat pattern");
+    juce::Random rng (4);
+    Randomizer::randomizeRhythm (p.getAPVTS(), rng);
+    CHECK (prop (p, "beatPattern").length() == 8, "no pattern after RHYTHM on a groove");
+    Randomizer::randomizeKit (p.getAPVTS(), rng);
+    CHECK (hitsConsistent (p, prop (p, "beatPattern")), "KIT on groove: hits off pattern");
+}
+
+static juce::Button* findButton (juce::Component& root, const juce::String& name)
+{
+    if (auto* b = dynamic_cast<juce::Button*> (&root); b != nullptr && b->getName() == name)
+        return b;
+    for (auto* c : root.getChildren())
+        if (auto* b = findButton (*c, name))
+            return b;
+    return nullptr;
+}
+
+static int countIconButtons (juce::Component& root, const juce::String& icon)
+{
+    int n = 0;
+    if (auto* b = dynamic_cast<juce::Button*> (&root); b != nullptr && b->getProperties()["icon"].toString() == icon && b->getButtonText().isEmpty())
+        ++n;
+    for (auto* c : root.getChildren())
+        n += countIconButtons (*c, icon);
+    return n;
+}
+
+// All random buttons are icons (no text, a tooltip); RHYTHM and KIT do their job from the editor
+static void randomButtonsAreIcons()
+{
+    DFAMSynthAudioProcessor p;
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    ed->setSize (DFAMSynthAudioProcessorEditor::designWidth, DFAMSynthAudioProcessorEditor::designHeight);
+    for (auto* name : { "randomBeat", "randomGroove", "randomRhythm", "randomKit" })
+    {
+        auto* b = findButton (*ed, name);
+        CHECK (b != nullptr, "no button %s", name);
+        if (b == nullptr) continue;
+        CHECK (b->getButtonText().isEmpty() && b->getProperties()["icon"].toString().isNotEmpty(), "%s is not an icon", name);
+        CHECK (b->getTooltip().isNotEmpty() && b->isVisible() && b->getWidth() <= 50, "%s: no tooltip / hidden / too wide", name);
+    }
+    CHECK (countIconButtons (*ed, "dice") == 8, "lane RND buttons: %d dice icons", countIconButtons (*ed, "dice"));
+    for (auto* name : { "randomBeat", "randomRhythm", "randomKit" })
+        if (findButton (*ed, name) == nullptr) return;
+
+    findButton (*ed, "randomBeat")->onClick();
+    const auto kit = prop (p, "beatKick") + prop (p, "beatSnare") + juce::String (getParam (p, "vcaDecay"));
+    const auto pattern = prop (p, "beatPattern");
+    findButton (*ed, "randomRhythm")->onClick();
+    CHECK (prop (p, "beatKick") + prop (p, "beatSnare") + juce::String (getParam (p, "vcaDecay")) == kit, "RHYTHM button changed the kit");
+    const auto pattern2 = prop (p, "beatPattern");
+    findButton (*ed, "randomKit")->onClick();
+    CHECK (prop (p, "beatPattern") == pattern2 && pattern2 != pattern, "KIT button changed the rhythm (%s %s %s)",
+           pattern.toRawUTF8(), pattern2.toRawUTF8(), prop (p, "beatPattern").toRawUTF8());
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -2436,6 +2628,11 @@ static const Test tests[] = {
     { "knobWheelSteps", knobWheelSteps },
     { "randomBeatUnchangedByRefactor", randomBeatUnchangedByRefactor },
     { "basicBeatKits", basicBeatKits },
+    { "randomRhythmKeepsKit", randomRhythmKeepsKit },
+    { "randomKitKeepsRhythm", randomKitKeepsRhythm },
+    { "randomRhythmOnOldBeatPreset", randomRhythmOnOldBeatPreset },
+    { "randomRhythmAndKitOnGroove", randomRhythmAndKitOnGroove },
+    { "randomButtonsAreIcons", randomButtonsAreIcons },
 };
 
 int main (int argc, char* argv[])

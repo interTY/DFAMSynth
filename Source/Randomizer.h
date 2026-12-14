@@ -17,6 +17,16 @@ namespace Randomizer
     // snare type, drum tunings, voice, FX, wave banks, fold.
     void randomizeBasicBeat (juce::AudioProcessorValueTreeState& state, juce::Random& rng);
 
+    // Same kit, new rhythm: a new pattern in the beat's style, played on the
+    // current drum tunings; the snare lanes follow the new snare steps. Nothing
+    // else changes. Works on any patch (old presets, grooves): the drum tunings
+    // are then read from the steps (lowest = kick, highest = hat).
+    void randomizeRhythm (juce::AudioProcessorValueTreeState& state, juce::Random& rng);
+
+    // Same rhythm, new kit: keeps the pattern, velocities, pan, tempo, swing and
+    // grid, rolls everything that makes the sound (like RANDOM BEAT does).
+    void randomizeKit (juce::AudioProcessorValueTreeState& state, juce::Random& rng);
+
     // A rhythmic bassline: scale-quantized root/fifth/octave movement with
     // accents, ghost notes and rests, resonant filter envelope, drive, glide.
     void randomizeGroove (juce::AudioProcessorValueTreeState& state, juce::Random& rng);
