@@ -74,6 +74,15 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
     ringModFreqParam = apvts.getRawParameterValue("ringModFreq");
     ringModMixParam = apvts.getRawParameterValue("ringModMix");
 
+    // Resonator
+    resoModelParam = apvts.getRawParameterValue("resoModel");
+    resoTuneParam = apvts.getRawParameterValue("resoTune");
+    resoTrackParam = apvts.getRawParameterValue("resoTrack");
+    resoDecayParam = apvts.getRawParameterValue("resoDecay");
+    resoToneParam = apvts.getRawParameterValue("resoTone");
+    resoStructureParam = apvts.getRawParameterValue("resoStructure");
+    resoMixParam = apvts.getRawParameterValue("resoMix");
+
     // Scale quantization
     scaleTypeParam = apvts.getRawParameterValue("scaleType");
     scaleRootParam = apvts.getRawParameterValue("scaleRoot");
@@ -310,6 +319,35 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
         juce::ParameterID("ringModMix", 1), "Ring Mod Mix",
         juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f, floatAttr(Fmt::Percent)));
 
+    // ===== RESONATOR (after the VCA, before the FX) =====
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID("resoModel", 1), "Resonator Model",
+        juce::StringArray("Metal", "Wood", "Glass", "Gong", "String", "Tube"), 0));
+    {
+        juce::NormalisableRange<float> tune(30.0f, 2000.0f);
+        tune.setSkewForCentre(250.0f);
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("resoTune", 1), "Resonator Tune", tune, 220.0f, floatAttr(Fmt::Hz)));
+    }
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("resoTrack", 1), "Resonator Track",
+        juce::NormalisableRange<float>(0.0f, 1.0f), 1.0f, floatAttr(Fmt::Percent)));
+    {
+        juce::NormalisableRange<float> decay(0.05f, 8.0f);
+        decay.setSkewForCentre(1.0f);
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("resoDecay", 1), "Resonator Decay", decay, 1.5f));
+    }
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("resoTone", 1), "Resonator Tone",
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.6f, floatAttr(Fmt::Percent)));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("resoStructure", 1), "Resonator Structure",
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f, floatAttr(Fmt::Percent)));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("resoMix", 1), "Resonator Mix",
+        juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f, floatAttr(Fmt::Percent)));
+
     // ===== SEQUENCER =====
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
@@ -414,7 +452,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
         params.push_back(std::make_unique<juce::AudioParameterChoice>(
             juce::ParameterID("modDst" + num, 1), "Mod Slot " + num + " Dest",
             // index 11 modulates the VCF EG *amount* (it was mislabelled "VCF Decay")
-            juce::StringArray("OFF", "Flt Cut", "Flt Res", "VCO1 Pitch", "VCO2 Pitch", "Ring Freq", "Pan", "VCO1 Lvl", "VCO2 Lvl", "VCA Decay", "Noise VCF", "VCF EG Amt", "FM Amt", "Noise Lvl"), 0));
+            juce::StringArray("OFF", "Flt Cut", "Flt Res", "VCO1 Pitch", "VCO2 Pitch", "Ring Freq", "Pan", "VCO1 Lvl", "VCO2 Lvl", "VCA Decay", "Noise VCF", "VCF EG Amt", "FM Amt", "Noise Lvl",
+                             "Reso Tune", "Reso Track", "Reso Decay", "Reso Tone", "Reso Struct", "Reso Mix"), 0));
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("modAmt" + num, 1), "Mod Slot " + num + " Amount",
@@ -448,6 +487,9 @@ void DFAMSynthAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlo
     subOsc.prepare(sampleRate);
     noise.prepare(sampleRate);
     filter.prepare(sampleRate);
+    reso.prepare(sampleRate);
+    resoIdle = true;
+    resoSilentSamples = 0;
     pitchEnv.prepare(sampleRate);
     filterEnv.prepare(sampleRate);
     vcaEnv.prepare(sampleRate);
@@ -718,6 +760,15 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // Ring modulator parameters
     float ringModFreq = ringModFreqParam->load();
     float ringModMix = ringModMixParam->load();
+
+    // Resonator parameters
+    reso.setModel(static_cast<Resonator::Model>(juce::jlimit(0, 5, static_cast<int>(resoModelParam->load()))));
+    const float resoTune = resoTuneParam->load();
+    const float resoTrack = resoTrackParam->load();
+    const float resoDecay = resoDecayParam->load();
+    const float resoTone = resoToneParam->load();
+    const float resoStructure = resoStructureParam->load();
+    const float resoMix = resoMixParam->load();
     ringModPhaseInc = ringModFreq / currentSampleRate;
 
     // Delay parameters
@@ -928,6 +979,8 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         float vcfDecayMod = 0.0f;
         float fmAmountMod = 0.0f;
         float noiseLevelMod = 0.0f;
+        float resoTuneMod = 0.0f, resoTrackMod = 0.0f, resoDecayMod = 0.0f;
+        float resoToneMod = 0.0f, resoStructMod = 0.0f, resoMixMod = 0.0f;
 
         // Current velocity from sequencer (for velocity mod source)
         float currentVelocity = sequencer.getCurrentVelocity();
@@ -979,6 +1032,12 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 case 11: vcfDecayMod += modValue; break;       // VCF Decay
                 case 12: fmAmountMod += modValue * 0.5f; break; // FM Amount
                 case 13: noiseLevelMod += modValue; break;      // Noise Level
+                case 14: resoTuneMod += modValue * 3.0f; break; // Reso Tune (±3 octaves)
+                case 15: resoTrackMod += modValue; break;       // Reso Track
+                case 16: resoDecayMod += modValue; break;       // Reso Decay (×/÷ 4)
+                case 17: resoToneMod += modValue; break;        // Reso Tone
+                case 18: resoStructMod += modValue; break;      // Reso Structure
+                case 19: resoMixMod += modValue; break;         // Reso Mix
             }
         }
 
@@ -1139,6 +1198,35 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         smoothedLevel += (vcaLevel - smoothedLevel) * smoothCoeff;  // no zipper noise on the volume knob
         float output = filtered * vcaValue * smoothedLevel;
 
+        // === RESONATOR: the hits excite a resonant body ===
+        // Mix 0 leaves the signal bit-identical; the resonator keeps running
+        // until its tail has died, then idles and restarts clean.
+        {
+            const float mix = juce::jlimit(0.0f, 1.0f, resoMix + resoMixMod);
+            if (mix > 0.0f)
+            {
+                resoIdle = false;
+                resoSilentSamples = 0;
+            }
+            else if (! resoIdle && ++resoSilentSamples > static_cast<int>(currentSampleRate * (8.0 * 1.5)))
+            {
+                reso.reset();
+                resoIdle = true;
+            }
+
+            if (! resoIdle)
+            {
+                const float track = juce::jlimit(0.0f, 1.0f, resoTrack + resoTrackMod);
+                const float stepSemis = std::log2(sequencer.getCurrentPitchMultiplier()) * 12.0f;
+                reso.setFrequency(resoTune * std::exp2(resoTuneMod + track * stepSemis / 12.0f));
+                reso.setDecay(resoDecay * std::pow(4.0f, juce::jlimit(-1.0f, 1.0f, resoDecayMod)));
+                reso.setTone(juce::jlimit(0.0f, 1.0f, resoTone + resoToneMod));
+                reso.setStructure(juce::jlimit(0.0f, 1.0f, resoStructure + resoStructMod));
+                const float wet = reso.process(output);
+                output += mix * (wet - output);
+            }
+        }
+
         // === FX ORDER: Delay (with filter) -> Ring Mod -> Reverb ===
 
         // 1. Calculate Karplus-Strong tuned delay time from sequencer pitch
@@ -1288,7 +1376,24 @@ void DFAMSynthAudioProcessor::setStateInformation(const void* data, int sizeInBy
 
     if (xmlState.get() != nullptr)
         if (xmlState->hasTagName(apvts.state.getType()))
-            apvts.replaceState(juce::ValueTree::fromXml(*xmlState));
+        {
+            auto tree = juce::ValueTree::fromXml(*xmlState);
+            addMissingParamDefaults(tree);
+            apvts.replaceState(tree);
+        }
+}
+
+void DFAMSynthAudioProcessor::addMissingParamDefaults(juce::ValueTree& tree)
+{
+    for (auto* p : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p))
+            if (! tree.getChildWithProperty("id", rp->getParameterID()).isValid())
+            {
+                juce::ValueTree child("PARAM");
+                child.setProperty("id", rp->getParameterID(), nullptr);
+                child.setProperty("value", rp->convertFrom0to1(rp->getDefaultValue()), nullptr);
+                tree.appendChild(child, nullptr);
+            }
 }
 
 juce::File DFAMSynthAudioProcessor::getPresetsFolder()
@@ -1324,7 +1429,11 @@ void DFAMSynthAudioProcessor::loadPreset(const juce::File& presetFile)
     std::unique_ptr<juce::XmlElement> xml = juce::XmlDocument::parse(presetFile);
 
     if (xml != nullptr && xml->hasTagName(apvts.state.getType()))
-        apvts.replaceState(juce::ValueTree::fromXml(*xml));
+    {
+        auto tree = juce::ValueTree::fromXml(*xml);
+        addMissingParamDefaults(tree);
+        apvts.replaceState(tree);
+    }
 }
 
 void DFAMSynthAudioProcessor::refreshPresetList()

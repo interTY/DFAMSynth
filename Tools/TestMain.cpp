@@ -3,6 +3,8 @@
 
 #include <JuceHeader.h>
 #include "DSP/Resonator.h"
+#include "PluginProcessor.h"
+#include "Randomizer.h"
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
@@ -309,6 +311,116 @@ static void modelSwitchWhileRinging()
     CHECK (maxJump <= 0.5f, "switching: largest sample-to-sample jump %.3f", maxJump);
 }
 
+// ---- Task 3: processor integration -----------------------------------------
+
+static const char* resoIds[] = { "resoModel", "resoTune", "resoTrack", "resoDecay", "resoTone", "resoStructure", "resoMix" };
+
+static bool setParam (DFAMSynthAudioProcessor& p, const char* id, float value)
+{
+    auto* prm = dynamic_cast<juce::RangedAudioParameter*> (p.getAPVTS().getParameter (id));
+    if (prm == nullptr) return false;
+    prm->setValueNotifyingHost (prm->convertTo0to1 (value));
+    return true;
+}
+
+static float getParam (DFAMSynthAudioProcessor& p, const char* id)
+{
+    auto* v = p.getAPVTS().getRawParameterValue (id);
+    return v != nullptr ? v->load() : NAN;
+}
+
+static std::vector<float> renderProc (DFAMSynthAudioProcessor& p, double seconds)
+{
+    const int block = 512;
+    p.setPlayConfigDetails (0, 2, kFs, block);
+    p.prepareToPlay (kFs, block);
+    juce::AudioBuffer<float> buf (2, block);
+    juce::MidiBuffer midi;
+    std::vector<float> out;
+    for (int pos = 0; pos < (int) (seconds * kFs); pos += block)
+    {
+        buf.clear();
+        midi.clear();
+        p.processBlock (buf, midi);
+        for (int i = 0; i < block; ++i) out.push_back (buf.getSample (0, i));
+    }
+    return out;
+}
+
+// sequencer running, no noise (the noise source is seeded from random_device)
+static void deterministicPatch (DFAMSynthAudioProcessor& p)
+{
+    setParam (p, "seqRun", 1.0f);
+    setParam (p, "noiseLevel", 0.0f);
+    setParam (p, "noiseVcfMod", 0.0f);
+}
+
+static void paramsExist()
+{
+    DFAMSynthAudioProcessor p;
+    const float defaults[] = { 0.0f, 220.0f, 1.0f, 1.5f, 0.6f, 0.5f, 0.0f };
+    for (int i = 0; i < 7; ++i)
+    {
+        auto* prm = dynamic_cast<juce::RangedAudioParameter*> (p.getAPVTS().getParameter (resoIds[i]));
+        CHECK (prm != nullptr, "parameter %s missing", resoIds[i]);
+        if (prm == nullptr) continue;
+        const float d = prm->convertFrom0to1 (prm->getDefaultValue());
+        CHECK (std::abs (d - defaults[i]) < 1e-3f * std::max (1.0f, defaults[i]), "%s default %g, want %g", resoIds[i], d, defaults[i]);
+    }
+    auto* dst = dynamic_cast<juce::AudioParameterChoice*> (p.getAPVTS().getParameter ("modDst1"));
+    CHECK (dst != nullptr && dst->choices.size() == 20, "modDst1 has %d choices, want 20", dst ? dst->choices.size() : -1);
+    if (dst != nullptr && dst->choices.size() == 20)
+        CHECK (dst->choices[19] == "Reso Mix", "modDst1[19] is %s", dst->choices[19].toRawUTF8());
+}
+
+static void oldStateTurnsResoOff()
+{
+    DFAMSynthAudioProcessor a;
+    juce::MemoryBlock mb;
+    a.getStateInformation (mb);
+    auto xml = juce::AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+    CHECK (xml != nullptr, "no state xml");
+    if (xml == nullptr) return;
+    for (int i = xml->getNumChildElements() - 1; i >= 0; --i)
+        if (xml->getChildElement (i)->getStringAttribute ("id").startsWith ("reso"))
+            xml->removeChildElement (xml->getChildElement (i), true);
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary (*xml, old);
+
+    DFAMSynthAudioProcessor b;
+    CHECK (setParam (b, "resoMix", 0.8f), "resoMix missing");
+    b.setStateInformation (old.getData(), (int) old.getSize());
+    CHECK (getParam (b, "resoMix") == 0.0f, "after loading an old state resoMix is %g, want 0", getParam (b, "resoMix"));
+}
+
+static void mixZeroUnchanged()
+{
+    DFAMSynthAudioProcessor a, b;
+    deterministicPatch (a);
+    deterministicPatch (b);
+    CHECK (setParam (a, "resoMix", 0.0f) && setParam (b, "resoMix", 0.0f), "resoMix missing");
+    CHECK (setParam (b, "resoModel", 3.0f) && setParam (b, "resoDecay", 8.0f), "reso params missing");
+    const auto ya = renderProc (a, 2.0), yb = renderProc (b, 2.0);
+    size_t diff = 0;
+    for (size_t i = 0; i < ya.size(); ++i) if (ya[i] != yb[i]) ++diff;
+    CHECK (diff == 0, "Mix 0: %zu of %zu samples differ", diff, ya.size());
+    CHECK (rms (ya) > 1e-3, "patch is silent (rms %g)", rms (ya));
+}
+
+static void resoAudible()
+{
+    DFAMSynthAudioProcessor a, b;
+    deterministicPatch (a);
+    deterministicPatch (b);
+    CHECK (setParam (b, "resoMix", 1.0f), "resoMix missing");
+    const auto ya = renderProc (a, 2.0), yb = renderProc (b, 2.0);
+    std::vector<float> d (ya.size());
+    for (size_t i = 0; i < ya.size(); ++i) d[i] = yb[i] - ya[i];
+    CHECK (rms (d) > 0.01, "Mix 1 vs 0: difference rms %g", rms (d));
+    float peak;
+    CHECK (allFiniteAndBelow (yb, 1.5f, peak), "Mix 1: peak %g", peak);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -324,6 +436,10 @@ static const Test tests[] = {
     { "stabilityComb", stabilityComb },
     { "levelMatch", levelMatch },
     { "modelSwitchWhileRinging", modelSwitchWhileRinging },
+    { "paramsExist", paramsExist },
+    { "oldStateTurnsResoOff", oldStateTurnsResoOff },
+    { "mixZeroUnchanged", mixZeroUnchanged },
+    { "resoAudible", resoAudible },
 };
 
 int main (int argc, char* argv[])

@@ -5,6 +5,7 @@
 #include "DSP/Envelope.h"
 #include "DSP/NoiseGenerator.h"
 #include "DSP/LadderFilter.h"
+#include "DSP/Resonator.h"
 #include "Sequencer/Sequencer.h"
 
 class DFAMSynthAudioProcessor : public juce::AudioProcessor
@@ -72,6 +73,9 @@ private:
     Oscillator subOsc;
     NoiseGenerator noise;
     LadderFilter filter;
+    Resonator reso;
+    bool resoIdle = true;          // not processed: Mix has been 0 for longer than its decay
+    int resoSilentSamples = 0;     // samples since Mix went to 0
     Envelope pitchEnv;   // VCO decay envelope
     Envelope filterEnv;
     Envelope vcaEnv;
@@ -214,6 +218,17 @@ private:
     // Ring modulator parameters
     std::atomic<float>* ringModFreqParam = nullptr;
     std::atomic<float>* ringModMixParam = nullptr;
+    std::atomic<float>* resoModelParam = nullptr;
+    std::atomic<float>* resoTuneParam = nullptr;
+    std::atomic<float>* resoTrackParam = nullptr;
+    std::atomic<float>* resoDecayParam = nullptr;
+    std::atomic<float>* resoToneParam = nullptr;
+    std::atomic<float>* resoStructureParam = nullptr;
+    std::atomic<float>* resoMixParam = nullptr;
+
+    // Parameters a saved state doesn't mention (e.g. added after it was saved)
+    // get their defaults; replaceState alone would keep the current values.
+    void addMissingParamDefaults(juce::ValueTree& tree);
 
     // Scale quantization parameters
     std::atomic<float>* scaleTypeParam = nullptr;
