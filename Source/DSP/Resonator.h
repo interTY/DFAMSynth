@@ -55,6 +55,7 @@ private:
     float inGain = 0.0f;
     float dampA = 1.0f, dampState = 0.0f;
     float apC = 0.0f, apX1 = 0.0f, apY1 = 0.0f;
+    float dcR = 0.999f, dcX1 = 0.0f, dcY1 = 0.0f;   // DC blocker in the loop (String's DC mode)
     float combNorm = 1.0f;
 
     // Model switch: fade out, reset, fade in (~5 ms each way)

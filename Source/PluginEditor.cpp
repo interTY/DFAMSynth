@@ -826,9 +826,9 @@ DFAMSynthAudioProcessorEditor::DFAMSynthAudioProcessorEditor (DFAMSynthAudioProc
 
     // Open at design size, or smaller if that would not fit the screen
     // (e.g. 1440p at 150 % leaves ~930 logical px; leave room for title bars)
-    const auto area = logicalUserArea();
-    const double scale = juce::jlimit (0.5, 1.0, juce::jmin ((area.getHeight() - 70.0) / designHeight,
-                                                             (area.getWidth() - 20.0) / designWidth));
+    double scale = 1.0;
+    if (auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+        scale = fitScale (display->userArea, display->scale, workAreaIsPhysical());
     setSize (juce::roundToInt (designWidth * scale), juce::roundToInt (designHeight * scale));
 
     startTimerHz (30);
@@ -854,17 +854,33 @@ DFAMSynthAudioProcessorEditor::DFAMSynthAudioProcessorEditor (DFAMSynthAudioProc
     }
 }
 
+double DFAMSynthAudioProcessorEditor::fitScale (juce::Rectangle<int> userArea, double displayScale, bool areaIsPhysical)
+{
+    const double div = areaIsPhysical && displayScale > 0.0 ? displayScale : 1.0;
+    const double w = userArea.getWidth() / div, h = userArea.getHeight() / div;
+    return juce::jlimit (0.5, 1.0, juce::jmin ((h - 70.0) / designHeight, (w - 20.0) / designWidth));
+}
+
+// JUCE lists displays in logical pixels on per-monitor-DPI-aware threads (DAW
+// hosts), but our Windows standalone sees physical pixels plus the DPI scale
+// (verified on 1440p @ 150 %: 0 0 2560 1392, scale 1.5).
+bool DFAMSynthAudioProcessorEditor::workAreaIsPhysical()
+{
+   #if JUCE_WINDOWS
+    return juce::JUCEApplicationBase::isStandaloneApp();
+   #else
+    return false;
+   #endif
+}
+
 // The primary display's work area in the editor's (logical) coordinates.
-// JUCE on Windows reports it in physical pixels together with the DPI scale.
 juce::Rectangle<int> DFAMSynthAudioProcessorEditor::logicalUserArea()
 {
     auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
     if (display == nullptr) return { 0, 0, designWidth, designHeight + 100 };
-   #if JUCE_WINDOWS
-    return (display->userArea.toDouble() / display->scale).toNearestInt();
-   #else
+    if (workAreaIsPhysical())
+        return (display->userArea.toDouble() / display->scale).toNearestInt();
     return display->userArea;
-   #endif
 }
 
 DFAMSynthAudioProcessorEditor::~DFAMSynthAudioProcessorEditor()

@@ -18,12 +18,17 @@ public:
     explicit DFAMSynthAudioProcessorEditor (DFAMSynthAudioProcessor&);
     ~DFAMSynthAudioProcessorEditor() override;
 
+    // Scale to open at so the canvas fits the work area (0.5..1). areaIsPhysical:
+    // the area is in physical pixels and must be divided by displayScale first.
+    static double fitScale (juce::Rectangle<int> userArea, double displayScale, bool areaIsPhysical);
+
     void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
     void timerCallback() override;
     static juce::Rectangle<int> logicalUserArea();
+    static bool workAreaIsPhysical();
 
     DFAMSynthAudioProcessor& audioProcessor;
     DfamLookAndFeel lookAndFeel;

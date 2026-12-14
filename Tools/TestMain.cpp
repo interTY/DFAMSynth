@@ -5,6 +5,7 @@
 #include "DSP/Resonator.h"
 #include "PluginProcessor.h"
 #include "Randomizer.h"
+#include "PluginEditor.h"
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
@@ -463,6 +464,49 @@ static void randomBeatReso()
     CHECK (rangesOk, "values out of range (see above)");
 }
 
+// ---- Final review fixes ----------------------------------------------------
+
+// A kick-like one-sided pulse must not leave a DC tail longer than Decay
+static void stringNoDcTail()
+{
+    const float decay = 1.5f;
+    auto r = make (RM::String, 1000.0f, decay, 0.6f, 0.5f);
+    const int pulse = (int) (0.02 * kFs);
+    auto out = run (r, (int) (4 * kFs), [&] (int i) { return i < pulse ? 1.0f : 0.0f; });
+    double mean = 0;
+    const int a = (int) (2.0 * decay * kFs), b = a + (int) (0.5 * kFs);
+    for (int i = a; i < b; ++i) mean += out[(size_t) i];
+    mean /= (b - a);
+    CHECK (std::abs (mean) < 1e-3, "String 1 kHz: DC %.4f left at %.1f s (Decay %.1f s)", mean, 2.0 * decay, decay);
+}
+
+// A drone on the resonator's own pitch: wet output stays at or below full scale
+static void sustainedDroneCeiling()
+{
+    for (int mi = 0; mi < 6; ++mi)
+    {
+        const float f = 220.0f;
+        auto r = make ((RM) mi, f, 8.0f, 1.0f, 0.5f);
+        const auto y = run (r, (int) (3 * kFs), [&] (int i) { return 0.5f * (float) std::sin (2 * kPi * f * i / kFs); });
+        float peak;
+        allFiniteAndBelow (y, 100.0f, peak);
+        CHECK (peak <= 1.0f, "%s drone at its pitch: peak %.3f (> 0 dBFS)", modelName ((RM) mi), peak);
+    }
+}
+
+// Editor fit: only a physical work area (JUCE on a non-per-monitor-aware
+// thread, i.e. our standalone) is divided by the display scale
+static void editorFitScale()
+{
+    using E = DFAMSynthAudioProcessorEditor;
+    const double hostDpiAware = E::fitScale ({ 0, 0, 1920, 1040 }, 2.0, false);   // 4K @ 200 %, logical
+    CHECK (std::abs (hostDpiAware - 1.0) < 1e-9, "4K@200%% in a DPI-aware host: scale %.3f, want 1", hostDpiAware);
+    const double standalone = E::fitScale ({ 0, 0, 2560, 1392 }, 1.5, true);      // 1440p @ 150 %, physical
+    CHECK (standalone > 0.85 && standalone < 0.92, "1440p@150%% physical: scale %.3f, want ~0.89", standalone);
+    const double tiny = E::fitScale ({ 0, 0, 600, 400 }, 1.0, false);
+    CHECK (std::abs (tiny - 0.5) < 1e-9, "600x400: scale %.3f, want the 0.5 floor", tiny);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -483,6 +527,9 @@ static const Test tests[] = {
     { "mixZeroUnchanged", mixZeroUnchanged },
     { "resoAudible", resoAudible },
     { "randomBeatReso", randomBeatReso },
+    { "stringNoDcTail", stringNoDcTail },
+    { "sustainedDroneCeiling", sustainedDroneCeiling },
+    { "editorFitScale", editorFitScale },
 };
 
 int main (int argc, char* argv[])

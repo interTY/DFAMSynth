@@ -35,7 +35,7 @@ namespace
     // drone can build up a lot; keep it bounded without hard clipping.
     inline float softLimit (float x)
     {
-        constexpr float h = 1.5f;
+        constexpr float h = 1.0f;   // never above full scale
         return h * std::tanh (x / h);
     }
 
@@ -83,6 +83,7 @@ void Resonator::clearState()
     std::fill (line.begin(), line.end(), 0.0f);
     writePos = 0;
     dampState = apX1 = apY1 = 0.0f;
+    dcX1 = dcY1 = 0.0f;
 }
 
 void Resonator::setModel (Model m)
@@ -177,8 +178,11 @@ float Resonator::processComb (float in)
     const float ap = apC * dampState + apX1 - apC * apY1;       // Structure
     apX1 = dampState;
     apY1 = ap;
+    const float hp = ap - dcX1 + dcR * dcY1;                    // no DC mode
+    dcX1 = ap;
+    dcY1 = hp;
 
-    const float v = in * inGain + loopGain * ap;
+    const float v = in * inGain + loopGain * hp;
     line[(size_t) writePos] = v;
     if (++writePos >= size) writePos = 0;
     return v * combNorm;
@@ -290,11 +294,16 @@ void Resonator::updateComb()
     apC = (structure > 0.5f ? -0.6f : 0.6f) * k;
     const std::complex<double> hAp = ((double) apC + z1) / (1.0 + (double) apC * z1);
 
+    // DC blocker (~2 Hz; higher corners pull the upper partials flat): a String loop with positive feedback would otherwise
+    // keep a DC mode whose decay ignores Decay (kicks left an offset)
+    dcR = (float) (1.0 - 2.0 * kPi * 2.0 / fs);
+    const std::complex<double> hDc = (1.0 - z1) / (1.0 - (double) dcR * z1);
+
     // Loop delay: one period for String; half a period with inverted
     // feedback for Tube (odd harmonics, fundamental still at freq).
     const double period = fs / freq;
     const double loop = tube ? period * 0.5 : period;
-    const float filterDelay = phaseDelay (hDamp, w0) + phaseDelay (hAp, w0);
+    const float filterDelay = phaseDelay (hDamp, w0) + phaseDelay (hAp, w0) + phaseDelay (hDc, w0);
     readDelay = std::clamp ((float) loop - filterDelay, 3.0f, (float) line.size() - 4.0f);
 
     // Feedback so the fundamental falls 60 dB in Decay seconds
