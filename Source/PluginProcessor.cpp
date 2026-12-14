@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include <cstring>
 #include "PluginEditor.h"
 
 DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
@@ -49,6 +50,8 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
         for (int i = 0; i < 8; ++i)
             laneStepParams[(size_t) l][(size_t) i] = apvts.getRawParameterValue(LaneTargets::stepParamId(l, i));
     }
+    for (size_t t = 1; t < LaneTargets::table.size(); ++t)
+        laneTargetRanged[t] = dynamic_cast<juce::RangedAudioParameter*>(apvts.getParameter(LaneTargets::table[t].paramId));
     droneParam = apvts.getRawParameterValue("drone");
     midiHoldParam = apvts.getRawParameterValue("midiHold");
 
@@ -532,6 +535,11 @@ void DFAMSynthAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlo
     reverbPreDelayWritePos = 0;
 
     reverbWetL.assign(static_cast<size_t>(juce::jmax(512, samplesPerBlock)), 0.0f);
+    reverbMixPerSample.assign(static_cast<size_t>(juce::jmax(512, samplesPerBlock)), 0.0f);
+    reverbCoeffPerSample.assign(static_cast<size_t>(juce::jmax(512, samplesPerBlock)), 0.0f);
+    pitchGlider.reset(0.0f);
+    panGlider.reset(0.0f);
+    for (auto& g : laneGliders) g.reset(0.0f);
     reverbWetR.assign(static_cast<size_t>(juce::jmax(512, samplesPerBlock)), 0.0f);
     reverbFilterStateL = reverbFilterStateR = 0.0f;
 
@@ -781,12 +789,12 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
     // Resonator parameters
     reso.setModel(static_cast<Resonator::Model>(juce::jlimit(0, 5, static_cast<int>(resoModelParam->load()))));
-    const float resoTune = resoTuneParam->load();
-    const float resoTrack = resoTrackParam->load();
-    const float resoDecay = resoDecayParam->load();
-    const float resoTone = resoToneParam->load();
-    const float resoStructure = resoStructureParam->load();
-    const float resoMix = resoMixParam->load();
+    float resoTune = resoTuneParam->load();
+    float resoTrack = resoTrackParam->load();
+    float resoDecay = resoDecayParam->load();
+    float resoTone = resoToneParam->load();
+    float resoStructure = resoStructureParam->load();
+    float resoMix = resoMixParam->load();
     ringModPhaseInc = ringModFreq / currentSampleRate;
 
     // Delay parameters
@@ -895,6 +903,120 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     sequencer.setDirection(seqDirection);
     sequencer.setRunning(seqRun);
 
+    // ===== FREE LANES =====
+    // Each lane adds its (glided) step value to its target knob's normalised
+    // position. Effective values are recomputed every kLaneControlInterval
+    // samples; everything derived from a target once per block is re-derived.
+    std::array<float*, LaneTargets::table.size()> laneLocal {
+        nullptr, &vcoDecay, &vco1EgAmt, &vco1Freq, &vco1Wave, &vco1Level, &vco2EgAmt, &vco2Freq, &vco2Wave,
+        &vco2Level, &subLevel, &noiseLevel, &fmAmount, &filterCutoff, &filterRes, &filterDecay, &filterEnvAmt,
+        &noiseVcfMod, &drive, &vcaDecay, &ringModFreq, &ringModMix, &delayTimeSeconds, &delayFeedback,
+        &delayFilterCutoff, &delayMix, &reverbDecay, &reverbFilterCutoff, &reverbMix, &resoTune, &resoTrack,
+        &resoDecay, &resoTone, &resoStructure, &resoMix, &lfoRate };
+    std::array<float, LaneTargets::table.size()> laneBase {};
+    for (size_t t = 1; t < laneLocal.size(); ++t)
+        laneBase[t] = *laneLocal[t];
+
+    std::array<int, LaneTargets::kNumFreeLanes> laneTarget {};
+    std::array<std::array<float, 8>, LaneTargets::kNumFreeLanes> laneSteps {};
+    std::array<float, LaneTargets::kNumFreeLanes> laneGlideAmt {};
+    bool anyLane = false;
+    for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
+    {
+        const float raw = laneTargetParams[(size_t) l]->load();
+        int t = std::isfinite(raw) ? static_cast<int>(std::lround(raw)) : 0;
+        if (t < 0 || t >= static_cast<int>(LaneTargets::table.size()) || laneTargetRanged[(size_t) t] == nullptr)
+            t = 0;
+        laneTarget[(size_t) l] = t;
+        laneTargetNow[(size_t) l].store(t, std::memory_order_relaxed);
+        anyLane |= t != 0;
+        laneGlideAmt[(size_t) l] = laneGlideParams[(size_t) l]->load();
+        for (int i = 0; i < 8; ++i)
+            laneSteps[(size_t) l][(size_t) i] = juce::jlimit(-1.0f, 1.0f, laneStepParams[(size_t) l][(size_t) i]->load());
+    }
+    const float pitchGlideAmt = pitchGlideParam->load();
+    const float panGlideAmt = panGlideParam->load();
+
+    enum : unsigned { kDerivVco = 1, kDerivEnv = 2, kDerivRing = 4, kDerivDelay = 8, kDerivReverb = 16, kDerivLfo = 32 };
+    auto derivedGroup = [] (size_t t) -> unsigned   // no allocation: plain C-string compares
+    {
+        const char* id = LaneTargets::table[t].paramId;
+        auto is = [id] (const char* x) { return std::strcmp(id, x) == 0; };
+        if (is("vco1Freq") || is("vco2Freq")) return kDerivVco;
+        if (is("vcoDecay") || is("filterDecay") || is("vcaDecay")) return kDerivEnv;
+        if (is("ringModFreq")) return kDerivRing;
+        if (is("delayFilter")) return kDerivDelay;
+        if (is("reverbDecay") || is("reverbFilter")) return kDerivReverb;
+        if (is("lfoRate")) return kDerivLfo;
+        return 0;
+    };
+    auto rederive = [&] (unsigned groups)
+    {
+        if (groups & kDerivVco)
+        {
+            vco1FreqHz = c2Hz * std::pow(2.0f, vco1Freq / 12.0f);
+            vco2FreqHz = c2Hz * std::pow(2.0f, vco2Freq / 12.0f);
+            vco1.setFrequency(vco1FreqHz);
+            vco2.setFrequency(vco2FreqHz);
+            subOsc.setFrequency(vco1FreqHz * 0.5f);
+        }
+        if (groups & kDerivEnv)
+        {
+            pitchEnv.setDecayTime(vcoDecay);
+            filterEnv.setDecayTime(filterDecay);
+            vcaEnv.setDecayTime(vcaDecay);
+        }
+        if (groups & kDerivRing)
+            ringModPhaseInc = ringModFreq / currentSampleRate;
+        if (groups & kDerivDelay)
+            delayFilterCoeff = std::exp(-2.0f * juce::MathConstants<float>::pi * delayFilterCutoff / static_cast<float>(currentSampleRate));
+        if (groups & kDerivReverb)
+        {
+            reverbFilterCoeff = std::exp(-2.0f * juce::MathConstants<float>::pi * reverbFilterCutoff / static_cast<float>(currentSampleRate));
+            reverbParams.roomSize = 0.2f + reverbDecay * 0.5f;
+            reverbParams.damping = 0.7f + reverbDecay * 0.25f;
+            reverbParams.width = 0.6f + reverbDecay * 0.3f;
+            reverb.setParameters(reverbParams);
+        }
+        if (groups & kDerivLfo)
+            lfoPhaseInc = lfoSync ? (lfoRate * (tempo / 60.0f)) / currentSampleRate : lfoRate / currentSampleRate;
+    };
+    auto applyLanes = [&]
+    {
+        std::array<float, LaneTargets::table.size()> sum {};
+        std::array<bool, LaneTargets::table.size()> has {};
+        for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
+            if (const int t = laneTarget[(size_t) l]; t != 0)
+            {
+                sum[(size_t) t] += laneGliders[(size_t) l].current();
+                has[(size_t) t] = true;
+            }
+        unsigned dirty = 0;
+        for (size_t t = 1; t < sum.size(); ++t)
+        {
+            if (! has[t]) continue;
+            float eff = laneBase[t];
+            if (sum[t] != 0.0f)
+            {
+                const auto& range = laneTargetRanged[t]->getNormalisableRange();
+                eff = range.convertFrom0to1(juce::jlimit(0.0f, 1.0f, range.convertTo0to1(laneBase[t]) + sum[t]));
+            }
+            if (eff != *laneLocal[t])
+            {
+                *laneLocal[t] = eff;
+                dirty |= derivedGroup(t);
+            }
+        }
+        if (dirty != 0)
+            rederive(dirty);
+        for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
+        {
+            const int t = laneTarget[(size_t) l];
+            laneDisplay[(size_t) l].store(t != 0 ? laneTargetRanged[(size_t) t]->getNormalisableRange().convertTo0to1(*laneLocal[(size_t) t]) : -1.0f,
+                                          std::memory_order_relaxed);
+        }
+    };
+
     // Check for manual trigger/advance
     bool doManualTrigger = manualTrigger.exchange(false);
     bool doManualAdvance = manualAdvance.exchange(false);
@@ -948,6 +1070,24 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         if (sample == 0 && doManualTrigger)
         {
             stepTrigger = true;
+        }
+
+        // Lanes follow the current step (held while the sequencer is stopped)
+        {
+            const int cur = juce::jlimit(0, 7, sequencer.getCurrentStep());
+            const double sps = sequencer.getSamplesPerStep();
+            for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
+            {
+                laneGliders[(size_t) l].setTarget(laneSteps[(size_t) l][(size_t) cur], laneGlideAmt[(size_t) l], sps);
+                laneGliders[(size_t) l].process();
+            }
+            if (sample % kLaneControlInterval == 0)
+            {
+                if (anyLane)
+                    applyLanes();
+                else if (sample == 0)
+                    for (auto& d : laneDisplay) d.store(-1.0f, std::memory_order_relaxed);
+            }
         }
 
         if (stepTrigger && !droneOn)  // drone: envelopes don't retrigger
@@ -1060,37 +1200,10 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             // Get target pitch from sequencer
             targetGlidePitch = std::log2(sequencer.getCurrentPitchMultiplier()) * 12.0f;
 
-            // Apply glide (portamento)
-            // glide 0 = instant, glide 1 = very slow (drone-like)
-            float glideAmount = pitchGlideParam->load();
-            bool droneMode = droneParam->load() > 0.5f;
-
-            // In drone mode, force very slow crossfade glide
-            if (droneMode)
-            {
-                glideAmount = std::max(glideAmount, 0.85f);  // Minimum 85% glide in drone mode
-            }
-
-            if (glideAmount < 0.01f)
-            {
-                // No glide - instant pitch change
-                currentGlidePitch = targetGlidePitch;
-            }
-            else
-            {
-                // Glide: smoothly move toward target
-                // Higher glide value = slower transition
-                // Map glide 0-1 to time constant (fast to very slow)
-                float glideSpeed = 1.0f - glideAmount;  // 1 = fast, 0 = frozen
-                glideSpeed = glideSpeed * glideSpeed;  // Quadratic curve - less aggressive at low values
-
-                // In drone mode, make transitions even smoother
-                float baseSpeed = droneMode ? 5.0f : 20.0f;
-                float glideCoeff = 1.0f - std::exp(-glideSpeed * baseSpeed / static_cast<float>(currentSampleRate));
-
-                currentGlidePitch += (targetGlidePitch - currentGlidePitch) * glideCoeff;
-            }
-
+            // Glide: a fraction of the step (drone forces at least 85 %)
+            const float g = droneOn ? std::max(pitchGlideAmt, 0.85f) : pitchGlideAmt;
+            pitchGlider.setTarget(targetGlidePitch, g, sequencer.getSamplesPerStep());
+            currentGlidePitch = pitchGlider.process();
             seqPitchSemitones = currentGlidePitch;
         }
 
@@ -1288,12 +1401,20 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         }
 
         // Apply per-step panning with mod matrix modulation
-        float panTarget = std::clamp(sequencer.getCurrentPan() + panMod, -1.0f, 1.0f);
+        panGlider.setTarget(sequencer.getCurrentPan(), panGlideAmt, sequencer.getSamplesPerStep());
+        float panTarget = std::clamp(panGlider.process() + panMod, -1.0f, 1.0f);
         smoothedPan += (panTarget - smoothedPan) * smoothCoeff;  // per-step pan jumps clicked
         float pan = smoothedPan;
         float panAngle = (pan + 1.0f) * 0.25f * juce::MathConstants<float>::pi;
         float leftGain = std::cos(panAngle);
         float rightGain = std::sin(panAngle);
+
+        // Reverb runs after this loop: remember the (lane-modulated) mix and tone per sample
+        if (sample < static_cast<int>(reverbMixPerSample.size()))
+        {
+            reverbMixPerSample[static_cast<size_t>(sample)] = reverbMix;
+            reverbCoeffPerSample[static_cast<size_t>(sample)] = reverbFilterCoeff;
+        }
 
         // Output (store for reverb processing)
         leftChannel[sample] = output * leftGain;
@@ -1336,13 +1457,16 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             for (int i = 0; i < n; ++i)
             {
                 const int s = start + i;
+                const bool perSample = s < static_cast<int>(reverbMixPerSample.size());
+                const float rvMix = perSample ? reverbMixPerSample[static_cast<size_t>(s)] : reverbMix;
+                const float rvCoeff = perSample ? reverbCoeffPerSample[static_cast<size_t>(s)] : reverbFilterCoeff;
                 // Filter the wet signal (one-pole lowpass) - softens harsh highs
-                reverbFilterStateL = reverbFilterStateL * reverbFilterCoeff + wetLeft[i] * (1.0f - reverbFilterCoeff);
-                reverbFilterStateR = reverbFilterStateR * reverbFilterCoeff + wetRight[i] * (1.0f - reverbFilterCoeff);
+                reverbFilterStateL = reverbFilterStateL * rvCoeff + wetLeft[i] * (1.0f - rvCoeff);
+                reverbFilterStateR = reverbFilterStateR * rvCoeff + wetRight[i] * (1.0f - rvCoeff);
 
-                leftChannel[s] = leftChannel[s] * (1.0f - reverbMix) + reverbFilterStateL * reverbMix;
+                leftChannel[s] = leftChannel[s] * (1.0f - rvMix) + reverbFilterStateL * rvMix;
                 if (rightChannel != nullptr)
-                    rightChannel[s] = rightChannel[s] * (1.0f - reverbMix) + reverbFilterStateR * reverbMix;
+                    rightChannel[s] = rightChannel[s] * (1.0f - rvMix) + reverbFilterStateR * rvMix;
             }
         }
     }

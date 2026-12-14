@@ -628,6 +628,184 @@ static void glideRetargetFromCurrent()
     CHECK (v == -1.0f, "same target again: %g", v);
 }
 
+// ---- Free lanes: Task 3 (processor) ----------------------------------------
+
+static std::vector<float> renderBlocks (DFAMSynthAudioProcessor& p, double seconds, int block, bool prepare = true)
+{
+    if (prepare)
+    {
+        p.setPlayConfigDetails (0, 2, kFs, block);
+        p.prepareToPlay (kFs, block);
+    }
+    juce::AudioBuffer<float> buf (2, block);
+    juce::MidiBuffer midi;
+    std::vector<float> out;
+    for (int pos = 0; pos < (int) (seconds * kFs); pos += block)
+    {
+        buf.clear();
+        midi.clear();
+        p.processBlock (buf, midi);
+        for (int i = 0; i < block; ++i) out.push_back (buf.getSample (0, i));
+    }
+    return out;
+}
+
+static void setNorm (DFAMSynthAudioProcessor& p, const char* id, float norm)
+{
+    if (auto* prm = p.getAPVTS().getParameter (id)) prm->setValueNotifyingHost (norm);
+}
+
+static float normOf (DFAMSynthAudioProcessor& p, const char* id)
+{
+    auto* prm = dynamic_cast<juce::RangedAudioParameter*> (p.getAPVTS().getParameter (id));
+    return prm != nullptr ? prm->convertTo0to1 (getParam (p, id)) : NAN;
+}
+
+static void setLane (DFAMSynthAudioProcessor& p, int lane, const char* target, std::initializer_list<float> steps)
+{
+    setParam (p, LaneTargets::targetParamId (lane).toRawUTF8(), (float) juce::jmax (0, LaneTargets::indexOf (target)));
+    int i = 0;
+    for (int s = 0; s < 8; ++s)
+        setParam (p, LaneTargets::stepParamId (lane, s).toRawUTF8(), *(steps.begin() + (i++ % (int) steps.size())));
+}
+
+// 60 BPM, 1x: one step = 0.5 s
+static void slowClock (DFAMSynthAudioProcessor& p)
+{
+    setParam (p, "tempo", 60.0f);
+    setParam (p, "tempoMult", 2.0f);
+}
+
+static std::vector<float> slice (const std::vector<float>& y, double t0, double t1)
+{
+    return std::vector<float> (y.begin() + (long) (t0 * kFs), y.begin() + (long) (t1 * kFs));
+}
+
+static double brightness (const std::vector<float>& y)
+{
+    double e = 0, d = 0;
+    for (size_t i = 1; i < y.size(); ++i) { e += (double) y[i] * y[i]; d += (double) (y[i] - y[i - 1]) * (y[i] - y[i - 1]); }
+    return e > 0 ? d / e : 0;
+}
+
+static void zeroStepsUnchanged()
+{
+    DFAMSynthAudioProcessor a, b;
+    deterministicPatch (a);
+    deterministicPatch (b);
+    for (int l = 0; l < 5; ++l) setLane (a, l, "", { 0.0f });
+    const char* t[] = { "filterCutoff", "vco1Freq", "delayMix", "resoTune", "lfoRate" };
+    for (int l = 0; l < 5; ++l) setLane (b, l, t[l], { 0.0f });
+    const auto ya = renderProc (a, 2.0), yb = renderProc (b, 2.0);
+    size_t diff = 0;
+    for (size_t i = 0; i < ya.size(); ++i) if (ya[i] != yb[i]) ++diff;
+    CHECK (diff == 0, "all steps 0: %zu of %zu samples differ from no targets", diff, ya.size());
+}
+
+static void cleanVoice (DFAMSynthAudioProcessor& p)
+{
+    deterministicPatch (p);
+    slowClock (p);
+    setParam (p, "seqPitchMod", 1.0f);   // OFF
+    setParam (p, "drone", 1.0f);
+    setParam (p, "vco1EgAmt", 0.0f);
+    setParam (p, "vco2EgAmt", 0.0f);
+    setParam (p, "vco1Level", 1.0f);
+    setParam (p, "vco2Level", 0.0f);
+    setParam (p, "subLevel", 0.0f);
+    setParam (p, "fmAmount", 0.0f);
+    setNorm (p, "filterCutoff", 1.0f);
+    setParam (p, "filterRes", 0.0f);
+    for (auto* id : { "resoMix", "delayMix", "reverbMix", "ringModMix" }) setParam (p, id, 0.0f);
+    for (int l = 0; l < 5; ++l) setLane (p, l, "", { 0.0f });
+}
+
+static void laneMovesBlockLevelTarget()
+{
+    DFAMSynthAudioProcessor p;
+    cleanVoice (p);
+    setParam (p, "vco1Freq", 0.0f);
+    setLane (p, 0, "vco1Freq", { 0.0f, 0.25f });   // +12 st on even steps
+    const auto y = renderProc (p, 2.0);
+    const double f1 = peakIn (slice (y, 0.1, 0.4), 30, 1000), f2 = peakIn (slice (y, 0.6, 0.9), 30, 1000);
+    const double st1 = 12 * std::log2 (f1 / 65.41), st2 = 12 * std::log2 (f2 / 65.41);
+    CHECK (std::abs (st1) < 0.3, "step 1 pitch %.2f st, want 0 (the knob)", st1);
+    CHECK (std::abs (st2 - 12.0) < 0.3, "step 2 pitch %.2f st, want +12", st2);
+}
+
+static void laneCutoffPerStep()
+{
+    DFAMSynthAudioProcessor p;
+    cleanVoice (p);
+    setParam (p, "vco1Wave", 0.66f);   // square: harmonics for the filter to remove
+    setNorm (p, "filterCutoff", 0.5f);
+    setLane (p, 0, "filterCutoff", { -0.5f, 0.5f });
+    const auto y = renderProc (p, 2.0);
+    const double b1 = brightness (slice (y, 0.1, 0.4)), b2 = brightness (slice (y, 0.6, 0.9));
+    CHECK (b2 > 4.0 * b1, "cutoff lane: brightness step 1 %.5f, step 2 %.5f (want > 4x)", b1, b2);
+}
+
+static void laneClampAtExtremes()
+{
+    for (auto* id : { "resoTune", "resoDecay", "filterCutoff", "delayFeedback", "drive" })
+        for (int dir = 0; dir < 2; ++dir)
+        {
+            DFAMSynthAudioProcessor p;
+            deterministicPatch (p);
+            setParam (p, "resoMix", 0.5f);
+            setNorm (p, id, dir == 0 ? 1.0f : 0.0f);
+            for (int l = 0; l < 5; ++l) setLane (p, l, id, { dir == 0 ? 1.0f : -1.0f });
+            const auto y = renderProc (p, 1.0);
+            float peak;
+            CHECK (allFiniteAndBelow (y, 2.0f, peak), "%s at %s with all lanes pushing out: peak %g", id, dir == 0 ? "max" : "min", peak);
+        }
+}
+
+static void laneGlideIsGradual()
+{
+    DFAMSynthAudioProcessor p;
+    cleanVoice (p);
+    setNorm (p, "filterCutoff", 0.4f);
+    setLane (p, 0, "filterCutoff", { 0.0f, 0.5f });
+    setParam (p, "laneGlide1", 1.0f);
+    renderBlocks (p, 0.75, 64);   // middle of step 2
+    const float v = p.getLaneDisplayValue (0), base = normOf (p, "filterCutoff");
+    CHECK (std::abs (v - (base + 0.25f)) < 0.05f, "glide 1, mid step: display %g, want ~%g", v, base + 0.25f);
+}
+
+static void laneHoldsWhenStopped()
+{
+    DFAMSynthAudioProcessor p;
+    cleanVoice (p);
+    setNorm (p, "filterCutoff", 0.4f);
+    setLane (p, 0, "filterCutoff", { 0.0f, 0.5f });
+    renderBlocks (p, 0.75, 64);
+    const float atStop = p.getLaneDisplayValue (0);
+    CHECK (atStop >= 0.0f, "lane 1 on cutoff shows no value (%g)", atStop);
+    setParam (p, "seqRun", 0.0f);
+    renderBlocks (p, 0.5, 64, false);
+    const float later = p.getLaneDisplayValue (0);
+    CHECK (std::abs (later - atStop) < 1e-4f, "stopped: %g -> %g, want held", atStop, later);
+    CHECK (std::abs (later - normOf (p, "filterCutoff")) > 0.4f, "held value %g is the knob, not the step", later);
+    CHECK (p.getLaneDisplayValue (1) < 0.0f, "lane 2 has no target: display %g, want -1", p.getLaneDisplayValue (1));
+}
+
+static void pitchGlideNotExtreme()
+{
+    DFAMSynthAudioProcessor p;
+    cleanVoice (p);
+    setParam (p, "drone", 0.0f);
+    setNorm (p, "vcaDecay", 1.0f);
+    setParam (p, "seqPitchMod", 0.0f);
+    setParam (p, "pitchGlide", 0.5f);   // arrives half way through the step
+    for (int s = 1; s <= 8; ++s) setParam (p, ("seqPitch" + juce::String (s)).toRawUTF8(), (s % 2 == 0) ? 12.0f : 0.0f);
+    setParam (p, "scaleType", 0.0f);
+    const auto y = renderProc (p, 1.0);
+    const double f = peakIn (slice (y, 0.8, 0.99), 30, 1000);
+    const double st = 12 * std::log2 (f / 65.41);
+    CHECK (std::abs (st - 12.0) < 0.5, "pitch glide 0.5: second half of step 2 at %.2f st, want +12", st);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -656,6 +834,13 @@ static const Test tests[] = {
     { "glideZeroJumps", glideZeroJumps },
     { "glideFullReachesAtStepEnd", glideFullReachesAtStepEnd },
     { "glideRetargetFromCurrent", glideRetargetFromCurrent },
+    { "zeroStepsUnchanged", zeroStepsUnchanged },
+    { "laneMovesBlockLevelTarget", laneMovesBlockLevelTarget },
+    { "laneCutoffPerStep", laneCutoffPerStep },
+    { "laneClampAtExtremes", laneClampAtExtremes },
+    { "laneGlideIsGradual", laneGlideIsGradual },
+    { "laneHoldsWhenStopped", laneHoldsWhenStopped },
+    { "pitchGlideNotExtreme", pitchGlideNotExtreme },
 };
 
 int main (int argc, char* argv[])

@@ -8,6 +8,7 @@
 #include "DSP/Resonator.h"
 #include "Sequencer/Sequencer.h"
 #include "LaneTargets.h"
+#include "DSP/LaneGlide.h"
 
 class DFAMSynthAudioProcessor : public juce::AudioProcessor
 {
@@ -56,6 +57,12 @@ public:
     // For UI to display current step
     // (atomics: read from the message thread, written by the audio thread)
     int getCurrentSequencerStep() const { return uiStep.load(); }
+
+    // Free lanes (lane 0..4): effective normalised value of the lane's target
+    // (published every control tick), or -1 if the lane has no target
+    float getLaneDisplayValue(int lane) const { return lane >= 0 && lane < LaneTargets::kNumFreeLanes ? laneDisplay[(size_t) lane].load(std::memory_order_relaxed) : -1.0f; }
+    int getLaneTarget(int lane) const { return lane >= 0 && lane < LaneTargets::kNumFreeLanes ? laneTargetNow[(size_t) lane].load(std::memory_order_relaxed) : 0; }
+    static constexpr int kLaneControlInterval = 32;
     bool isSequencerRunning() const { return uiRunning.load(); }
     int getStepTriggerCount() const { return uiTriggerCount.load(); }
 
@@ -105,6 +112,8 @@ private:
 
     // UI-facing state
     std::atomic<int> uiStep { 0 };
+    std::array<std::atomic<float>, LaneTargets::kNumFreeLanes> laneDisplay { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };
+    std::array<std::atomic<int>, LaneTargets::kNumFreeLanes> laneTargetNow { 0, 0, 0, 0, 0 };
     std::atomic<bool> uiRunning { false };
     std::atomic<int> uiTriggerCount { 0 };
     std::array<float, scopeSize> scopeBuffer {};
@@ -172,6 +181,10 @@ private:
     std::atomic<float>* tempoMultParam = nullptr;
     std::atomic<float>* seqRunParam = nullptr;
     std::atomic<float>* pitchGlideParam = nullptr;
+    std::array<juce::RangedAudioParameter*, LaneTargets::table.size()> laneTargetRanged = {};
+    LaneGlide pitchGlider, panGlider;
+    std::array<LaneGlide, LaneTargets::kNumFreeLanes> laneGliders;
+    std::vector<float> reverbMixPerSample, reverbCoeffPerSample;
     std::atomic<float>* panGlideParam = nullptr;
     std::array<std::atomic<float>*, LaneTargets::kNumFreeLanes> laneTargetParams = {};
     std::array<std::atomic<float>*, LaneTargets::kNumFreeLanes> laneGlideParams = {};
