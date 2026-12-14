@@ -336,7 +336,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
         juce::NormalisableRange<float> decay(0.05f, 8.0f);
         decay.setSkewForCentre(1.0f);
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("resoDecay", 1), "Resonator Decay", decay, 1.5f));
+            juce::ParameterID("resoDecay", 1), "Resonator Decay", decay, 1.5f, floatAttr(Fmt::Seconds)));
     }
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("resoTone", 1), "Resonator Tone",

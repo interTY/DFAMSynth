@@ -13,7 +13,7 @@ class DFAMSynthAudioProcessorEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr int designWidth = 1280;
-    static constexpr int designHeight = 836;
+    static constexpr int designHeight = 958;
 
     explicit DFAMSynthAudioProcessorEditor (DFAMSynthAudioProcessor&);
     ~DFAMSynthAudioProcessorEditor() override;
@@ -23,6 +23,7 @@ public:
 
 private:
     void timerCallback() override;
+    static juce::Rectangle<int> logicalUserArea();
 
     DFAMSynthAudioProcessor& audioProcessor;
     DfamLookAndFeel lookAndFeel;

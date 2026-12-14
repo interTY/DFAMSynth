@@ -3,6 +3,7 @@
 //
 //   DFAMRender --out file.wav [--state "DFAM Synth.settings" | preset.xml]
 //              [--seconds 4] [--rate 48000] [--set id=value ...] [--beat N | --groove N]
+//              [--ui editor.png]   also renders the editor at design size to a PNG
 //
 // --set takes real (denormalised) values, e.g. --set fmAmount=1 --set seqRun=1
 // --beat / --groove apply the randomizer with the given seed.
@@ -10,6 +11,7 @@
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
 #include "Randomizer.h"
+#include "PluginEditor.h"
 
 static bool loadState (DFAMSynthAudioProcessor& proc, const juce::File& file)
 {
@@ -45,7 +47,7 @@ int main (int argc, char* argv[])
 
     double sampleRate = 48000.0;
     double seconds = 4.0;
-    juce::File outFile;
+    juce::File outFile, uiFile;
     DFAMSynthAudioProcessor proc;
 
     for (int i = 0; i < args.size(); ++i)
@@ -54,6 +56,7 @@ int main (int argc, char* argv[])
         auto next = [&] { return i + 1 < args.size() ? args[++i] : juce::String(); };
 
         if (a == "--out")          outFile = juce::File::getCurrentWorkingDirectory().getChildFile (next());
+        else if (a == "--ui")      uiFile = juce::File::getCurrentWorkingDirectory().getChildFile (next());
         else if (a == "--seconds") seconds = next().getDoubleValue();
         else if (a == "--rate")    sampleRate = next().getDoubleValue();
         else if (a == "--state")
@@ -77,6 +80,18 @@ int main (int argc, char* argv[])
             if (p == nullptr) { std::cerr << "unknown parameter " << id << "\n"; return 1; }
             p->setValueNotifyingHost (p->convertTo0to1 (kv.fromFirstOccurrenceOf ("=", false, false).getFloatValue()));
         }
+    }
+
+    if (uiFile != juce::File())
+    {
+        std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+        editor->setSize (DFAMSynthAudioProcessorEditor::designWidth, DFAMSynthAudioProcessorEditor::designHeight);
+        auto img = editor->createComponentSnapshot (editor->getLocalBounds());
+        uiFile.deleteFile();
+        juce::FileOutputStream os (uiFile);
+        juce::PNGImageFormat().writeImageToStream (img, os);
+        std::cout << "wrote " << uiFile.getFullPathName() << "  " << img.getWidth() << "x" << img.getHeight() << "\n";
+        if (outFile == juce::File()) return 0;
     }
 
     if (outFile == juce::File())

@@ -197,7 +197,7 @@ private:
     // ---- Voice rows: each row is a list of sections; each section a list of (component, units) ----
     struct Item { juce::Component* comp; float units; };
     struct SectionSpec { juce::String name; std::vector<Item> items; };
-    std::vector<SectionSpec> row1, row2, row3;
+    std::vector<SectionSpec> row1, row2, row3, row4;
     Scope scope;
 
     // ---- Sequencer ----
@@ -306,6 +306,16 @@ private:
             { "RING MOD", { { knob ("ringModFreq", "FREQ"), 1 }, { knob ("ringModMix", "MIX"), 1 } } },
             { "REVERB", { { knob ("reverbDecay", "SIZE"), 1 }, { knob ("reverbFilter", "TONE"), 1 }, { knob ("reverbMix", "MIX"), 1 } } },
             { "LFO", { { knob ("lfoRate", "RATE"), 1 }, { lfoWave, 1.3f }, { make<ToggleChip> (state, "lfoSync", "SYNC", Theme::cool), 1 } } },
+        };
+
+        // Resonator: the hits excite a resonant body. The rest of the row is
+        // kept free for more FX.
+        row4 = {
+            { "RESONATOR", { { make<SegmentedControl> (state, "resoModel",
+                                   juce::StringArray { "METAL", "WOOD", "GLASS", "GONG", "STRING", "TUBE" }, "MODEL"), 4 },
+                             { knob ("resoTune", "TUNE"), 1 }, { knob ("resoTrack", "TRACK"), 1 },
+                             { knob ("resoDecay", "DECAY"), 1 }, { knob ("resoTone", "TONE"), 1 },
+                             { knob ("resoStructure", "STRUCT"), 1 }, { knob ("resoMix", "MIX"), 1 } } },
         };
     }
 
@@ -459,11 +469,12 @@ private:
         layoutRow (row1, { margin, 60, w, 122 });
         layoutRow (row2, { margin, 190, w, 122 });
         layoutRow (row3, { margin, 320, w, 114 });
+        layoutRow (row4, { margin, 442, 880, 114 });
     }
 
     void layoutSequencer()
     {
-        seqPanel = { margin, 442, getWidth() - 2 * margin, 284 };
+        seqPanel = { margin, 564, getWidth() - 2 * margin, 284 };
         sections.push_back ({ "SEQUENCER", seqPanel });
 
         auto inner = seqPanel.reduced (12, 0).withTrimmedTop (sectionHeader + 4).withTrimmedBottom (10);
@@ -511,7 +522,7 @@ private:
 
     void layoutBottom()
     {
-        const int y = 734, h = 94;
+        const int y = 856, h = 94;
         modPanel = { margin, y, 776, h };
         sections.push_back ({ "MOD MATRIX", modPanel });
 
@@ -812,9 +823,48 @@ DFAMSynthAudioProcessorEditor::DFAMSynthAudioProcessorEditor (DFAMSynthAudioProc
     setResizable (true, true);
     getConstrainer()->setFixedAspectRatio ((double) designWidth / (double) designHeight);
     setResizeLimits (designWidth / 2, designHeight / 2, designWidth * 2, designHeight * 2);
-    setSize (designWidth, designHeight);
+
+    // Open at design size, or smaller if that would not fit the screen
+    // (e.g. 1440p at 150 % leaves ~930 logical px; leave room for title bars)
+    const auto area = logicalUserArea();
+    const double scale = juce::jlimit (0.5, 1.0, juce::jmin ((area.getHeight() - 70.0) / designHeight,
+                                                             (area.getWidth() - 20.0) / designWidth));
+    setSize (juce::roundToInt (designWidth * scale), juce::roundToInt (designHeight * scale));
 
     startTimerHz (30);
+
+    // Standalone only: JUCE restores the saved window position against the
+    // physical screen size, which on scaled Windows displays can leave the
+    // bottom of the window off-screen. Pull it back up once it exists.
+    if (juce::JUCEApplicationBase::isStandaloneApp())
+    {
+        juce::Component::SafePointer<DFAMSynthAudioProcessorEditor> safe (this);
+        juce::MessageManager::callAsync ([safe]
+        {
+            if (safe == nullptr) return;
+            if (auto* top = safe->getTopLevelComponent(); top != nullptr && top != safe.getComponent())
+            {
+                const auto a = logicalUserArea();
+                auto b = top->getBounds();
+                b.setY (juce::jlimit (a.getY(), juce::jmax (a.getY(), a.getBottom() - b.getHeight()), b.getY()));
+                b.setX (juce::jlimit (a.getX(), juce::jmax (a.getX(), a.getRight() - b.getWidth()), b.getX()));
+                top->setBounds (b);
+            }
+        });
+    }
+}
+
+// The primary display's work area in the editor's (logical) coordinates.
+// JUCE on Windows reports it in physical pixels together with the DPI scale.
+juce::Rectangle<int> DFAMSynthAudioProcessorEditor::logicalUserArea()
+{
+    auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+    if (display == nullptr) return { 0, 0, designWidth, designHeight + 100 };
+   #if JUCE_WINDOWS
+    return (display->userArea.toDouble() / display->scale).toNearestInt();
+   #else
+    return display->userArea;
+   #endif
 }
 
 DFAMSynthAudioProcessorEditor::~DFAMSynthAudioProcessorEditor()
