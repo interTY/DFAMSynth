@@ -7,6 +7,7 @@
 #include "Randomizer.h"
 #include "PluginEditor.h"
 #include "LaneTargets.h"
+#include "DSP/LaneGlide.h"
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
@@ -584,6 +585,49 @@ static void oldStateLoadsSafely()
     }
 }
 
+// ---- Free lanes: Task 2 (LaneGlide) ----------------------------------------
+
+static void glideZeroJumps()
+{
+    LaneGlide g;
+    g.reset (0.0f);
+    g.setTarget (1.0f, 0.0f, 1000.0);
+    const float v = g.process();
+    CHECK (v == 1.0f, "glide 0: first sample %g, want 1", v);
+}
+
+static void glideFullReachesAtStepEnd()
+{
+    LaneGlide g;
+    g.reset (0.0f);
+    g.setTarget (1.0f, 1.0f, 1000.0);
+    float v = 0;
+    for (int i = 0; i < 500; ++i) v = g.process();
+    CHECK (std::abs (v - 0.5f) < 0.01f, "half way: %g, want 0.5", v);
+    for (int i = 0; i < 500; ++i) v = g.process();
+    CHECK (std::abs (v - 1.0f) < 1e-6f, "end of step: %g, want 1", v);
+    for (int i = 0; i < 200; ++i) v = g.process();
+    CHECK (v == 1.0f, "after the step: %g, want 1", v);
+}
+
+static void glideRetargetFromCurrent()
+{
+    LaneGlide g;
+    g.reset (0.0f);
+    g.setTarget (1.0f, 0.5f, 1000.0);
+    float v = 0;
+    for (int i = 0; i < 250; ++i) v = g.process();
+    CHECK (std::abs (v - 0.5f) < 0.01f, "quarter step at glide 0.5: %g, want 0.5", v);
+    g.setTarget (-1.0f, 0.5f, 1000.0);
+    v = g.process();
+    CHECK (std::abs (v - 0.5f) < 0.01f, "retarget jumped to %g", v);
+    for (int i = 0; i < 500; ++i) v = g.process();
+    CHECK (std::abs (v + 1.0f) < 1e-6f, "after the ramp: %g, want -1", v);
+    g.setTarget (-1.0f, 0.5f, 1000.0);
+    v = g.process();
+    CHECK (v == -1.0f, "same target again: %g", v);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -609,6 +653,9 @@ static const Test tests[] = {
     { "editorFitScale", editorFitScale },
     { "laneParamsExist", laneParamsExist },
     { "oldStateLoadsSafely", oldStateLoadsSafely },
+    { "glideZeroJumps", glideZeroJumps },
+    { "glideFullReachesAtStepEnd", glideFullReachesAtStepEnd },
+    { "glideRetargetFromCurrent", glideRetargetFromCurrent },
 };
 
 int main (int argc, char* argv[])
