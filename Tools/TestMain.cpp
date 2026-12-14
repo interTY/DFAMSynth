@@ -421,6 +421,48 @@ static void resoAudible()
     CHECK (allFiniteAndBelow (yb, 1.5f, peak), "Mix 1: peak %g", peak);
 }
 
+// ---- Task 4: Random Beat ---------------------------------------------------
+
+static void randomBeatReso()
+{
+    int on = 0;
+    bool seen[6] = {};
+    bool rangesOk = true;
+    for (int seed = 1; seed <= 200; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        juce::Random rng (seed);
+        Randomizer::randomizeBeat (p.getAPVTS(), rng);
+        const float mix = getParam (p, "resoMix");
+        if (mix <= 0.0f) continue;
+        ++on;
+        const int model = (int) getParam (p, "resoModel");
+        seen[juce::jlimit (0, 5, model)] = true;
+        const float tune = getParam (p, "resoTune"), decay = getParam (p, "resoDecay");
+        const float maxDecay = (model == 1 || model == 4) ? 4.0f : 2.5f;
+        const bool ok = mix >= 0.25f && mix <= 0.6f && tune >= 54.9f && tune <= 1761.0f
+                     && decay >= 0.3f && decay <= maxDecay + 1e-3f
+                     && getParam (p, "resoTone") >= 0.3f && getParam (p, "resoTone") <= 0.9f
+                     && getParam (p, "resoStructure") >= 0.3f && getParam (p, "resoStructure") <= 0.7f
+                     && (getParam (p, "resoTrack") == 0.0f || getParam (p, "resoTrack") == 1.0f);
+        if (! ok)
+        {
+            rangesOk = false;
+            std::printf ("    seed %d: mix %g model %d tune %g decay %g\n", seed, mix, model, tune, decay);
+        }
+        if (seed <= 60 && on <= 20)
+        {
+            setParam (p, "seqRun", 1.0f);
+            const auto y = renderProc (p, 2.0);
+            float peak;
+            CHECK (allFiniteAndBelow (y, 1.5f, peak), "seed %d: peak %g", seed, peak);
+        }
+    }
+    CHECK (on >= 60 && on <= 120, "resonator on in %d of 200 rolls, want 60..120", on);
+    for (int m = 0; m < 6; ++m) CHECK (seen[m], "model %s never rolled", modelName ((RM) m));
+    CHECK (rangesOk, "values out of range (see above)");
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -440,6 +482,7 @@ static const Test tests[] = {
     { "oldStateTurnsResoOff", oldStateTurnsResoOff },
     { "mixZeroUnchanged", mixZeroUnchanged },
     { "resoAudible", resoAudible },
+    { "randomBeatReso", randomBeatReso },
 };
 
 int main (int argc, char* argv[])

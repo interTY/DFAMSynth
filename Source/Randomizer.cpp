@@ -224,6 +224,25 @@ void Randomizer::randomizeBeat (APVTS& state, juce::Random& rng)
     w.set ("reverbFilter", w.range (3000.0f, 7000.0f));
     w.set ("reverbMix", w.range (0.04f, industrial ? 0.22f : 0.14f));
 
+    // ---- Resonator: about every second beat gets a body (metal, wood, glass,
+    // gong, string, tube), tuned to a note over three octaves above 55 Hz
+    if (w.chance (0.55f))
+    {
+        w.set ("resoMix", 0.0f);
+    }
+    else
+    {
+        const int model = rng.nextInt (6);
+        const bool longRing = model == 1 || model == 4;   // Wood, String
+        w.set ("resoModel", (float) model);
+        w.set ("resoMix", w.range (0.25f, 0.6f));
+        w.set ("resoTune", 55.0f * std::exp2 ((float) w.pick ({ 0, 3, 5, 7, 10, 12, 15, 17, 19, 24, 27, 31, 36 }) / 12.0f));
+        w.set ("resoTrack", w.chance (0.5f) ? 1.0f : 0.0f);
+        w.set ("resoDecay", w.range (0.3f, longRing ? 4.0f : 2.5f));
+        w.set ("resoTone", w.range (0.3f, 0.9f));
+        w.set ("resoStructure", w.range (0.3f, 0.7f));
+    }
+
     // ---- Keep it moving: 1-2 timbre lanes mutate on their own (never pitch or
     // velocity, so the rhythm and the drum roles stay intact)
     juce::StringArray evolving { "wave", "pan" };
