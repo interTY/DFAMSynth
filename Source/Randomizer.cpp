@@ -802,6 +802,7 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     if (w.chance (0.4f)) notes[4] = 12;   // octave lift on the "response"
 
     float lastPitch = (float) base;
+    bool anyTie = false;
     for (int i = 0; i < 8; ++i)
     {
         float vel = 0.0f;
@@ -818,6 +819,25 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
         w.step ("seqPitch", i, juce::jlimit (-24.0f, 24.0f, pitch));
         w.step ("seqVel", i, vel);
         w.step ("seqPan", i, w.range (-0.08f, 0.08f));
+
+        // Step modes: rests let the note ring, some notes slide in from the one
+        // before (TIE, no new attack), ghosts now and then roll (x2) or drop out
+        int mode = 0;
+        float prob = 1.0f;
+        if (vel == 0.0f)
+            mode = 1;   // REST
+        else if (i > 0 && rhythm[i] == 'N' && rhythm[i - 1] != '-' && w.chance (0.25f))
+        {
+            mode = 2;   // TIE: slide
+            anyTie = true;
+        }
+        else if (rhythm[i] == 'G')
+        {
+            if (w.chance (0.3f)) mode = 3;   // x2
+            if (w.chance (0.45f)) prob = w.range (0.55f, 0.85f);
+        }
+        w.step ("seqMode", i, (float) mode);
+        w.step ("seqProb", i, prob);
     }
 
     // ---- Voice: fat, resonant, driven
@@ -925,6 +945,8 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     w.set ("tempoMult", (float) (w.chance (0.5f) ? mult2x : mult1x));
     w.set ("swing", w.chance (0.4f) ? 0.5f : w.range (0.54f, 0.66f));
     w.set ("pitchGlide", bass == 1 ? w.range (0.3f, 0.5f) : (w.chance (0.45f) ? w.range (0.15f, 0.35f) : 0.0f));
+    if (anyTie && w.get ("pitchGlide") < 0.2f)
+        w.set ("pitchGlide", w.range (0.25f, 0.4f));   // a TIE slides: needs some glide
 
     // ---- FX: optional dotted-8th echo
     const bool echo = w.chance (0.4f);
@@ -971,7 +993,7 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     state.state.setProperty ("presetName", juce::String ("Groove / ") + bassTypes[bass], nullptr);
 
     // 8 or 16 steps: the second bar repeats the first with two notes changed
-    for (auto* prefix : { "seqPitch", "seqVel", "seqPan", "seqMode" })
+    for (auto* prefix : { "seqPitch", "seqVel", "seqPan", "seqMode", "seqProb" })
         copyFirstEight (w, prefix);
     const bool longBar = w.chance (0.5f);
     if (longBar)
@@ -984,6 +1006,14 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     w.set ("lenPitch", longBar ? 16.0f : 8.0f);
     w.set ("lenVel", longBar ? 16.0f : 8.0f);
     w.set ("lenPan", 8.0f);
+}
+
+//==============================================================================
+void Randomizer::randomizeProbability (APVTS& state, juce::Random& rng)
+{
+    Writer w { state, rng };
+    for (int i = 0; i < 16; ++i)
+        w.step ("seqProb", i, i > 0 && w.chance (0.25f) ? w.pick ({ 0.5f, 0.6f, 0.7f, 0.75f, 0.85f }) : 1.0f);
 }
 
 //==============================================================================

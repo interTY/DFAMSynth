@@ -2790,6 +2790,75 @@ static void probRowAndTallerWindow()
     CHECK (countIconButtons (*ed, "dice") == 9, "%d RND dice", countIconButtons (*ed, "dice"));
 }
 
+// PROB dice: gentle. Step 1 always plays, most steps stay 100 %, none below 50 %
+static void probDiceIsGentle()
+{
+    double sum = 0.0;
+    int below = 0;
+    for (int seed = 1; seed <= 50; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        juce::Random rng (seed);
+        Randomizer::randomizeProbability (p.getAPVTS(), rng);
+        CHECK (getParam (p, "seqProb1") == 1.0f, "seed %d: step 1 at %f", seed, getParam (p, "seqProb1"));
+        for (int i = 1; i <= 16; ++i)
+        {
+            const float v = getParam (p, ("seqProb" + juce::String (i)).toRawUTF8());
+            CHECK (v >= 0.5f && v <= 1.0f, "seed %d step %d: %f", seed, i, v);
+            sum += v;
+            below += v < 1.0f;
+        }
+    }
+    CHECK (sum / 800.0 > 0.85 && below > 80, "mean %f, %d steps below 100 %%", sum / 800.0, below);
+}
+
+// PROB row's RND button uses the gentle dice
+static void probRowDiceButton()
+{
+    DFAMSynthAudioProcessor p;
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    ed->setSize (DFAMSynthAudioProcessorEditor::designWidth, DFAMSynthAudioProcessorEditor::designHeight);
+    std::vector<juce::TextButton*> dice;
+    findAll (*ed, dice);
+    dice.erase (std::remove_if (dice.begin(), dice.end(), [] (auto* b) { return b->getProperties()["icon"].toString() != "dice"; }), dice.end());
+    std::sort (dice.begin(), dice.end(), [] (auto* a, auto* b) { return a->getScreenY() < b->getScreenY(); });
+    CHECK (dice.size() == 9, "%zu dice", dice.size());
+    if (dice.size() != 9) return;
+    for (int n = 0; n < 20; ++n)
+    {
+        dice[2]->onClick();   // third row: PROB
+        CHECK (getParam (p, "seqProb1") == 1.0f, "step 1 at %f", getParam (p, "seqProb1"));
+        for (int i = 1; i <= 16; ++i)
+            CHECK (getParam (p, ("seqProb" + juce::String (i)).toRawUTF8()) >= 0.5f, "step %d below 50 %%", i);
+    }
+}
+
+// RANDOM GROOVE uses the step modes: rests are REST, slides are TIEs, the odd ghost ratchets or may drop out
+static void grooveUsesStepModes()
+{
+    int ties = 0, ratchets = 0, chancy = 0, rests = 0;
+    for (int seed = 1; seed <= 40; ++seed)
+    {
+        DFAMSynthAudioProcessor p;
+        juce::Random rng (seed);
+        Randomizer::randomizeGroove (p.getAPVTS(), rng);
+        CHECK ((int) getParam (p, "seqMode1") == 0 && getParam (p, "seqProb1") == 1.0f, "seed %d: step 1 not a sure hit", seed);
+        for (int i = 1; i <= 8; ++i)
+        {
+            const auto n = juce::String (i);
+            const int mode = (int) getParam (p, ("seqMode" + n).toRawUTF8());
+            const float vel = getParam (p, ("seqVel" + n).toRawUTF8());
+            CHECK ((vel == 0.0f) == (mode == 1), "seed %d step %d: vel %f with mode %d", seed, i, vel, mode);
+            ties += mode == 2;
+            ratchets += mode >= 3;
+            rests += mode == 1;
+            chancy += getParam (p, ("seqProb" + n).toRawUTF8()) < 1.0f;
+            CHECK (getParam (p, ("seqMode" + juce::String (i + 8)).toRawUTF8()) == (float) mode, "seed %d: bar 2 step %d mode differs", seed, i);
+        }
+    }
+    CHECK (ties >= 10 && ratchets >= 4 && chancy >= 8 && rests >= 20, "ties %d ratchets %d chancy %d rests %d", ties, ratchets, chancy, rests);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -2911,6 +2980,9 @@ static const Test tests[] = {
     { "restStepsInTheSynth", restStepsInTheSynth },
     { "stepRowCyclesModes", stepRowCyclesModes },
     { "probRowAndTallerWindow", probRowAndTallerWindow },
+    { "probDiceIsGentle", probDiceIsGentle },
+    { "probRowDiceButton", probRowDiceButton },
+    { "grooveUsesStepModes", grooveUsesStepModes },
 };
 
 int main (int argc, char* argv[])

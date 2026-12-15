@@ -33,8 +33,8 @@ namespace Theme
         return juce::Font (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain));
     }
 
-    // Icons for the random buttons: a die, plus what it rolls (drum = beat,
-    // note = groove, step row = rhythm, knob = kit)
+    // Icons for the random buttons: a die, plus a glyph (drum = KIT, knob = BEAT
+    // (the whole patch), note = GROOVE, step row = RHYTHM)
     inline void drawDie (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c)
     {
         r = r.withSizeKeepingCentre (std::min (r.getWidth(), r.getHeight()), std::min (r.getWidth(), r.getHeight()));
@@ -60,7 +60,7 @@ namespace Theme
         both.removeFromLeft (4.0f);
         auto a = both;
         g.setColour (c);
-        if (name == "beat")   // drum, side view
+        if (name == "drum")   // side view
         {
             auto body = a.reduced (1.0f, 2.5f);
             const float eh = body.getHeight() * 0.36f;
@@ -95,7 +95,7 @@ namespace Theme
                 else       g.drawRoundedRectangle (b.reduced (0.5f), 1.0f, 1.0f);
             }
         }
-        else if (name == "kit")   // a knob: the sound
+        else if (name == "knob")
         {
             auto k = a.withSizeKeepingCentre (a.getHeight() - 2.0f, a.getHeight() - 2.0f);
             g.drawEllipse (k, 1.4f);

@@ -27,6 +27,10 @@ namespace Randomizer
     // grid, rolls everything that makes the sound (like RANDOM BEAT does).
     void randomizeKit (juce::AudioProcessorValueTreeState& state, juce::Random& rng);
 
+    // PROB row dice: gentle. Step 1 always plays; about a quarter of the other
+    // steps get 50-85 %, the rest stay at 100 %.
+    void randomizeProbability (juce::AudioProcessorValueTreeState& state, juce::Random& rng);
+
     // A rhythmic bassline: scale-quantized root/fifth/octave movement with
     // accents, ghost notes and rests, resonant filter envelope, drive, glide.
     void randomizeGroove (juce::AudioProcessorValueTreeState& state, juce::Random& rng);

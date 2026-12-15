@@ -439,8 +439,9 @@ private:
         rhythmButton.onClick = [this] { Randomizer::randomizeRhythm (state, rng); };
         kitButton.onClick = [this] { Randomizer::randomizeKit (state, rng); };
         grooveButton.onClick = [this] { Randomizer::randomizeGroove (state, rng); };
-        for (auto [b, name, icon] : { std::tuple { &beatButton, "randomBeat", "beat" }, std::tuple { &rhythmButton, "randomRhythm", "rhythm" },
-                                      std::tuple { &kitButton, "randomKit", "kit" }, std::tuple { &grooveButton, "randomGroove", "groove" } })
+        // BEAT: a knob over the whole patch; KIT: the drum
+        for (auto [b, name, icon] : { std::tuple { &beatButton, "randomBeat", "knob" }, std::tuple { &rhythmButton, "randomRhythm", "rhythm" },
+                                      std::tuple { &kitButton, "randomKit", "drum" }, std::tuple { &grooveButton, "randomGroove", "groove" } })
         {
             b->setName (name);
             b->getProperties().set ("icon", icon);
@@ -935,6 +936,11 @@ private:
     void randomizeLane (int l)
     {
         const auto& spec = laneSpecs[l];
+        if (juce::String (spec.key) == "prob")
+        {
+            Randomizer::randomizeProbability (state, rng);   // gentle: mostly 100 %
+            return;
+        }
         for (int s = 1; s <= StepLane::kSteps; ++s)
             setParam (spec.idPrefix + juce::String (s), spec.rndMin + rng.nextFloat() * (spec.rndMax - spec.rndMin));
     }
