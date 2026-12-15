@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "LfoDivisions.h"
 #include "DSP/Oscillator.h"
 #include "DSP/Wavefolder.h"
 #include "DSP/Envelope.h"
@@ -70,6 +71,12 @@ public:
     // Resonator SYNC OSC: the resonator's base pitch from VCO 1's FREQ knob (semitones
     // from C2), in place of TUNE (TRACK still applies); mode 1 = unison, 2 = one octave
     // down, 3 = one octave up, 0 = FREE (returns 0)
+    // LFO speed in Hz; synced: rate is cycles per beat, snapped to a note value
+    static float lfoHz (float rate, bool sync, float bpm)
+    {
+        return sync ? LfoDivisions::quantize (rate) * bpm / 60.0f : rate;
+    }
+
     static float resoSyncFrequency(int mode, float vco1Semis);
     // Current step of a sequencer row (0 pitch, 1 velocity, 2 pan, 3..7 = L1..L5)
     int getLanePosition(int row) const { return row >= 0 && row < 8 ? uiLanePos[(size_t) row].load(std::memory_order_relaxed) : 0; }

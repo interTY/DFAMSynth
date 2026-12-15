@@ -8,6 +8,8 @@
 #include "Randomizer.h"
 #include "PluginEditor.h"
 #include "LaneTargets.h"
+#include "LfoDivisions.h"
+#include "UI/Widgets.h"
 #include "Sequencer/Sequencer.h"
 #include "DSP/LaneGlide.h"
 #include "DSP/DfamReverb.h"
@@ -2545,6 +2547,51 @@ static void initPatchIsSine()
     CHECK (prop (p, "beatPattern").isEmpty() && prop (p, "presetName") == "Init", "leftover beat / name %s", prop (p, "presetName").toRawUTF8());
 }
 
+// ---- LFO SYNC shows note values ----
+static void lfoDivisionNames()
+{
+    struct { float rate; const char* name; } cases[] = { { 1.0f, "1/4" }, { 0.25f, "1 bar" }, { 0.13f, "2 bars" }, { 0.125f, "2 bars" },
+                                                          { 2.0f, "1/8" }, { 3.0f, "1/8T" }, { 1.333f, "1/8." }, { 4.0f, "1/16" }, { 20.0f, "1/32" } };
+    for (auto& c : cases)
+        CHECK (LfoDivisions::name (c.rate) == c.name, "%f -> %s, expected %s", c.rate, LfoDivisions::name (c.rate).toRawUTF8(), c.name);
+    float v = 0.0f;
+    CHECK (LfoDivisions::parse ("1/16", v) && v == 4.0f, "1/16 -> %f", v);
+    CHECK (LfoDivisions::parse (" 1 BAR ", v) && v == 0.25f, "1 BAR -> %f", v);
+    CHECK (LfoDivisions::parse ("1/8 t", v) && v == 3.0f, "1/8 t -> %f", v);
+    CHECK (! LfoDivisions::parse ("3 Hz", v), "3 Hz parsed as a division");
+}
+
+static void lfoSyncRateUsesDivision()
+{
+    CHECK (std::abs (DFAMSynthAudioProcessor::lfoHz (0.9f, true, 120.0f) - 2.0f) < 1.0e-5f, "synced 0.9 @120: %f", DFAMSynthAudioProcessor::lfoHz (0.9f, true, 120.0f));
+    CHECK (std::abs (DFAMSynthAudioProcessor::lfoHz (0.13f, true, 120.0f) - 0.25f) < 1.0e-5f, "synced 0.13 @120: %f", DFAMSynthAudioProcessor::lfoHz (0.13f, true, 120.0f));
+    CHECK (std::abs (DFAMSynthAudioProcessor::lfoHz (0.9f, false, 120.0f) - 0.9f) < 1.0e-5f, "free 0.9: %f", DFAMSynthAudioProcessor::lfoHz (0.9f, false, 120.0f));
+}
+
+static Knob* findKnob (juce::Component& root, const juce::String& paramID)
+{
+    if (auto* k = dynamic_cast<Knob*> (&root); k != nullptr && k->getParamID() == paramID)
+        return k;
+    for (auto* c : root.getChildren())
+        if (auto* k = findKnob (*c, paramID))
+            return k;
+    return nullptr;
+}
+
+static void lfoKnobShowsDivisionsWhenSynced()
+{
+    DFAMSynthAudioProcessor p;
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    auto* k = findKnob (*ed, "lfoRate");
+    CHECK (k != nullptr, "no LFO RATE knob");
+    if (k == nullptr) return;
+    setParam (p, "lfoSync", 0.0f);
+    CHECK (k->slider.getTextFromValue (1.0).contains ("Hz"), "free: %s", k->slider.getTextFromValue (1.0).toRawUTF8());
+    setParam (p, "lfoSync", 1.0f);
+    CHECK (k->slider.getTextFromValue (1.0) == "1/4", "synced: %s", k->slider.getTextFromValue (1.0).toRawUTF8());
+    CHECK (k->applyTypedValue ("1/8") && std::abs (getParam (p, "lfoRate") - 2.0f) < 1.0e-4f, "typed 1/8 -> %f", getParam (p, "lfoRate"));
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -2656,6 +2703,9 @@ static const Test tests[] = {
     { "randomRhythmAndKitOnGroove", randomRhythmAndKitOnGroove },
     { "randomButtonsAreIcons", randomButtonsAreIcons },
     { "initPatchIsSine", initPatchIsSine },
+    { "lfoDivisionNames", lfoDivisionNames },
+    { "lfoSyncRateUsesDivision", lfoSyncRateUsesDivision },
+    { "lfoKnobShowsDivisionsWhenSynced", lfoKnobShowsDivisionsWhenSynced },
 };
 
 int main (int argc, char* argv[])

@@ -39,6 +39,7 @@ public:
 
     // Snap drags to multiples of step (shift = fine, unsnapped); 0 = off
     void setSnapStep (double step) { slider.snapStep = step; }
+    const juce::String& getParamID() const { return paramID; }
 
     // Click on the value text: type a value ("12", "1.5k", "250 ms", "40%").
     // Returns false (and changes nothing) if the text is not a number.

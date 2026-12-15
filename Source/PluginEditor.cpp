@@ -175,6 +175,11 @@ public:
     void tick()
     {
         updateResoSyncKnobs();
+        if (lfoRateKnob != nullptr && lfoSynced() != shownLfoSync)
+        {
+            shownLfoSync = lfoSynced();
+            lfoRateKnob->repaint();
+        }
         for (int v = 0; v < 2; ++v)
             if (waveKnob[(size_t) v] != nullptr && bankOf (v) != shownBank[(size_t) v])
             {
@@ -293,6 +298,8 @@ private:
     // WAVE knobs name the position within their VCO's bank ("A>E", "REED" ...)
     std::array<Knob*, 2> waveKnob {};
     std::array<Knob*, 2> freqKnob {};
+    Knob* lfoRateKnob = nullptr;
+    bool shownLfoSync = false;
     // Resonator SYNC OSC: TUNE steps aside and shows the synced base pitch (TRACK stays live)
     CycleChip* resoSyncChip = nullptr;
     Knob* resoTuneKnob = nullptr;
@@ -319,6 +326,12 @@ private:
         resoTuneKnob->repaint();
     }
     std::array<int, 2> shownBank { -1, -1 };
+    bool lfoSynced() const
+    {
+        const auto* v = state.getRawParameterValue ("lfoSync");
+        return v != nullptr && v->load() > 0.5f;
+    }
+
     int bankOf (int vco) const
     {
         const auto* v = state.getRawParameterValue (vco == 0 ? "vco1Bank" : "vco2Bank");
@@ -481,8 +494,22 @@ private:
             { "RING MOD", { { knob ("ringModFreq", "FREQ"), 1 }, { knob ("ringModMix", "MIX"), 1 } } },
             { "REVERB", { { make<SegmentedControl> (state, "reverbMode", juce::StringArray { "PLATE", "GATE" }, "MODE", true), 0.9f },
                           { knob ("reverbDecay", "SIZE"), 1 }, { knob ("reverbFilter", "TONE"), 1 }, { knob ("reverbMix", "MIX"), 1 } } },
-            { "LFO", { { knob ("lfoRate", "RATE"), 1 }, { lfoWave, 1.3f }, { make<ToggleChip> (state, "lfoSync", "SYNC", Theme::cool), 1 } } },
+            { "LFO", { { lfoRateKnob = knob ("lfoRate", "RATE"), 1 }, { lfoWave, 1.3f }, { make<ToggleChip> (state, "lfoSync", "SYNC", Theme::cool), 1 } } },
         };
+
+        // LFO SYNC: RATE shows and takes note values ("1/8", "1/4T", "1 bar")
+        {
+            auto& s = lfoRateKnob->slider;
+            s.textFromValueFunction = [this, hz = s.textFromValueFunction] (double x)
+                { return lfoSynced() ? LfoDivisions::name ((float) x) : hz (x); };
+            s.valueFromTextFunction = [this, parseHz = s.valueFromTextFunction] (const juce::String& t)
+            {
+                float v = 0.0f;
+                if (lfoSynced() && LfoDivisions::parse (t, v)) return (double) v;
+                return parseHz (t);
+            };
+            shownLfoSync = lfoSynced();
+        }
 
         // Resonator: the hits excite a resonant body. The rest of the row is
         // kept free for more FX.

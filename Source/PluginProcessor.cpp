@@ -1,3 +1,4 @@
+#include "LfoDivisions.h"
 #include "PluginProcessor.h"
 #include "DSP/WaveBanks.h"
 #include <cstring>
@@ -877,18 +878,8 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
     // If tempo-synced, convert rate to divisions of tempo
     // Rate 1.0 = 1 bar, 2.0 = 1/2 note, 4.0 = 1/4 note, etc.
-    double lfoPhaseInc;
-    if (lfoSync)
-    {
-        // Sync rate: map 0.1-20 to tempo divisions
-        // We'll make rate represent "cycles per beat"
-        float beatsPerSecond = tempo / 60.0f;
-        lfoPhaseInc = (lfoRate * beatsPerSecond) / currentSampleRate;
-    }
-    else
-    {
-        lfoPhaseInc = lfoRate / currentSampleRate;
-    }
+    // SYNC: rate = cycles per beat, snapped to a note value (LfoDivisions)
+    double lfoPhaseInc = lfoHz(lfoRate, lfoSync, tempo) / currentSampleRate;
 
     // Read mod slot parameters
     std::array<int, NUM_MOD_SLOTS> modSrc, modDst;
@@ -1036,7 +1027,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             reverb.setSize(reverbDecay);
         }
         if (groups & kDerivLfo)
-            lfoPhaseInc = lfoSync ? (lfoRate * (tempo / 60.0f)) / currentSampleRate : lfoRate / currentSampleRate;
+            lfoPhaseInc = lfoHz(lfoRate, lfoSync, tempo) / currentSampleRate;
     };
     // Targets read per sample ramp linearly to each new control point over the
     // next kLaneControlInterval samples (no 32-sample staircase, no clicks)
