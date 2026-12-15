@@ -402,6 +402,8 @@ private:
         saveButton.onClick = [this] { savePresetDialog(); };
         deleteButton.onClick = [this] { deletePresetDialog(); };
         initButton.setTooltip ("Reset every parameter to its default");
+        initButton.setName ("init");
+        initButton.setTooltip ("INIT: both VCOs on a sine, everything else at its default");
         initButton.onClick = [this] { initPatch(); };
         for (auto* b : { &prevButton, &nextButton, &saveButton, &initButton, &deleteButton })
             addAndMakeVisible (b);
@@ -1023,11 +1025,14 @@ private:
             if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (param))
             {
                 p->beginChangeGesture();
-                p->setValueNotifyingHost (p->getDefaultValue());
+                const bool sine = p->getParameterID() == "vco1Wave" || p->getParameterID() == "vco2Wave";
+                p->setValueNotifyingHost (sine ? 0.0f : p->getDefaultValue());   // a plain sine to start from
                 p->endChangeGesture();
             }
         for (int l = 0; l < numLanes; ++l)
             setAutoMode (l, 0, false);
+        for (auto* key : { "beatKick", "beatSnare", "beatPattern", "beatStyle", "beatDrums", "beatSnareLane4", "beatSnareLane5" })
+            state.state.removeProperty (key, nullptr);
         state.state.setProperty ("presetName", "Init", nullptr);
         selectPresetByName ("Init");
     }

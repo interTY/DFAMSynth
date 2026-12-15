@@ -2523,6 +2523,28 @@ static void randomButtonsAreIcons()
            pattern.toRawUTF8(), pattern2.toRawUTF8(), prop (p, "beatPattern").toRawUTF8());
 }
 
+// INIT: both VCOs on a pure sine, every other parameter at its default, no beat left over
+static void initPatchIsSine()
+{
+    DFAMSynthAudioProcessor p;
+    juce::Random rng (11);
+    Randomizer::randomizeBeat (p.getAPVTS(), rng);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    auto* b = findButton (*ed, "init");
+    CHECK (b != nullptr, "no INIT button");
+    if (b == nullptr) return;
+    b->onClick();
+    CHECK (getParam (p, "vco1Wave") == 0.0f && getParam (p, "vco2Wave") == 0.0f, "waves %f %f", getParam (p, "vco1Wave"), getParam (p, "vco2Wave"));
+    for (auto* prm : p.getParameters())
+        if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (prm))
+        {
+            const auto id = r->getParameterID();
+            if (id == "vco1Wave" || id == "vco2Wave") continue;
+            CHECK (r->getValue() == r->getDefaultValue(), "%s not at default", id.toRawUTF8());
+        }
+    CHECK (prop (p, "beatPattern").isEmpty() && prop (p, "presetName") == "Init", "leftover beat / name %s", prop (p, "presetName").toRawUTF8());
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -2633,6 +2655,7 @@ static const Test tests[] = {
     { "randomRhythmOnOldBeatPreset", randomRhythmOnOldBeatPreset },
     { "randomRhythmAndKitOnGroove", randomRhythmAndKitOnGroove },
     { "randomButtonsAreIcons", randomButtonsAreIcons },
+    { "initPatchIsSine", initPatchIsSine },
 };
 
 int main (int argc, char* argv[])
