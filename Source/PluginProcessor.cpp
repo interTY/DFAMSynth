@@ -59,6 +59,7 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
     fixedLenParams[0] = apvts.getRawParameterValue("lenPitch");
     fixedLenParams[1] = apvts.getRawParameterValue("lenVel");
     fixedLenParams[2] = apvts.getRawParameterValue("lenPan");
+    fixedLenParams[3] = apvts.getRawParameterValue("lenProb");
     for (size_t t = 1; t < LaneTargets::table.size(); ++t)
         laneTargetRanged[t] = dynamic_cast<juce::RangedAudioParameter*>(apvts.getParameter(LaneTargets::table[t].paramId));
     droneParam = apvts.getRawParameterValue("drone");
@@ -69,6 +70,8 @@ DFAMSynthAudioProcessor::DFAMSynthAudioProcessor()
         seqPitchParams[i] = apvts.getRawParameterValue("seqPitch" + juce::String(i + 1));
         seqVelParams[i] = apvts.getRawParameterValue("seqVel" + juce::String(i + 1));
         seqPanParams[i] = apvts.getRawParameterValue("seqPan" + juce::String(i + 1));
+        seqModeParams[i] = apvts.getRawParameterValue("seqMode" + juce::String(i + 1));
+        seqProbParams[i] = apvts.getRawParameterValue("seqProb" + juce::String(i + 1));
     }
 
     // Delay
@@ -452,10 +455,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout DFAMSynthAudioProcessor::cre
         juce::ParameterID("seqPan" + num, 1), "Step " + num + " Pan",
         juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f, floatAttr(Fmt::Pan)));
 
+        // STEP row: what the step does; PROB row: its chance to play
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID("seqMode" + num, 1), "Step " + num + " Mode",
+        juce::StringArray("PLAY", "REST", "TIE", "x2", "x3", "x4"), 0));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("seqProb" + num, 1), "Step " + num + " Probability",
+        juce::NormalisableRange<float>(0.0f, 1.0f), 1.0f, floatAttr(Fmt::Percent)));
     }
 
     // Lane lengths (1..16 steps): lanes of different lengths drift against each other
-    for (auto* id : { "lenPitch", "lenVel", "lenPan" })
+    for (auto* id : { "lenPitch", "lenVel", "lenPan", "lenProb" })
         params.push_back(std::make_unique<juce::AudioParameterInt>(
             juce::ParameterID(id, 1), juce::String(id).replace("len", "Length "), 1, Sequencer::MAX_STEPS, Sequencer::NUM_STEPS));
 
@@ -902,7 +913,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     reverb.setSize(reverbDecay);
 
     // Update sequencer step parameters (with scale quantization)
-    for (int k = 0; k < 3; ++k)
+    for (int k = 0; k < 4; ++k)
         sequencer.setLaneLength(k, juce::roundToInt(fixedLenParams[(size_t) k]->load()));
     for (int i = 0; i < Sequencer::MAX_STEPS; ++i)
     {
@@ -911,6 +922,8 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         sequencer.setStepPitch(i, quantizedPitch);
         sequencer.setStepVelocity(i, seqVelParams[i]->load());
         sequencer.setStepPan(i, seqPanParams[i]->load());
+        sequencer.setStepMode(i, juce::roundToInt(seqModeParams[i]->load()));
+        sequencer.setStepProbability(i, seqProbParams[i]->load());
     }
 
     // Convert semitone pitch to Hz (C2 = 65.41 Hz as base)
@@ -1128,18 +1141,20 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                                       : sequencer.process();
         if (stepTrigger)
             uiTriggerCount.fetch_add(1, std::memory_order_relaxed);
+        // envelopes fire on steps that sound and on ratchet repeats (not on REST / TIE)
+        bool hitTrigger = sequencer.hitNow();
 
         // Handle manual advance (only on first sample of block)
         if (sample == 0 && doManualAdvance)
         {
             sequencer.advanceStep();
-            stepTrigger = true;
+            stepTrigger = hitTrigger = true;
         }
 
         // Handle manual trigger
         if (sample == 0 && doManualTrigger)
         {
-            stepTrigger = true;
+            stepTrigger = hitTrigger = true;
         }
 
         // Lanes follow the current step (held while the sequencer is stopped)
@@ -1165,7 +1180,7 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             }
         }
 
-        if (stepTrigger && !droneOn)  // drone: envelopes don't retrigger
+        if (hitTrigger && !droneOn)  // drone: envelopes don't retrigger
         {
             float velocity = sequencer.getCurrentVelocity();
             pitchEnv.trigger(velocity);

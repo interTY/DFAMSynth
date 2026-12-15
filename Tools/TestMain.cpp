@@ -2303,8 +2303,9 @@ static void randomBeatUnchangedByRefactor()
 {
     const auto sum = randomBeatChecksum();
     std::printf ("    checksum %s\n", sum.toRawUTF8());
-    // 1bd7122db0e31f3e before the split; changed only by naming no snare when a beat has none
-    CHECK (sum == "6b67e86c9240784", "RANDOM BEAT results changed: %s", sum.toRawUTF8());
+    // 1bd7122db0e31f3e before the split; 6b67e86c9240784 after naming no snare when a beat has
+    // none; now rests are REST steps (step modes)
+    CHECK (sum == "5285bb544bfee54b", "RANDOM BEAT results changed: %s", sum.toRawUTF8());
 }
 
 static void basicBeatKits()
@@ -2343,7 +2344,7 @@ static void rollBeat (DFAMSynthAudioProcessor& p, int seed)
 
 static bool isSeqStep (const juce::String& id)
 {
-    return id.startsWith ("seqPitch") || id.startsWith ("seqVel") || id.startsWith ("seqPan");
+    return id.startsWith ("seqPitch") || id.startsWith ("seqVel") || id.startsWith ("seqPan") || id.startsWith ("seqMode");
 }
 
 // pitch of every hit matches its drum letter: same letter, same pitch; kick lowest
@@ -2355,6 +2356,8 @@ static bool hitsConsistent (DFAMSynthAudioProcessor& p, const juce::String& patt
         const char c = (char) pattern[i % 8];
         const float pitch = getParam (p, ("seqPitch" + juce::String (i + 1)).toRawUTF8());
         const float vel = getParam (p, ("seqVel" + juce::String (i + 1)).toRawUTF8());
+        const int mode = (int) getParam (p, ("seqMode" + juce::String (i + 1)).toRawUTF8());
+        if (mode != (c == '-' ? 1 : 0)) return false;   // rests are REST steps, hits PLAY
         if (c == '-') { if (vel > 0.001f) return false; continue; }
         if (c == 'T') continue;   // three tom tunings
         if (pitchOf.count (c) && pitchOf[c] != pitch) return false;
@@ -2592,6 +2595,150 @@ static void lfoKnobShowsDivisionsWhenSynced()
     CHECK (k->applyTypedValue ("1/8") && std::abs (getParam (p, "lfoRate") - 2.0f) < 1.0e-4f, "typed 1/8 -> %f", getParam (p, "lfoRate"));
 }
 
+// ---- Step modes and probability ----
+
+struct SeqRun { std::vector<long> clockAt, hitAt; std::vector<float> pitchAt, velAt; };
+
+// Run a free-running sequencer for `steps` clock steps; pitch/vel are sampled at each clock step
+static SeqRun runSeq (Sequencer& s, int steps)
+{
+    SeqRun r;
+    s.setRunning (true);
+    for (long n = 0; (int) r.clockAt.size() <= steps && n < 10000000; ++n)
+    {
+        const bool clock = s.process();
+        if (clock)
+        {
+            r.clockAt.push_back (n);
+            r.pitchAt.push_back (std::log2 (s.getCurrentPitchMultiplier()) * 12.0f);
+            r.velAt.push_back (s.getCurrentVelocity());
+        }
+        if (s.hitNow()) r.hitAt.push_back (n);
+    }
+    return r;
+}
+
+static int hitsBetween (const SeqRun& r, long a, long b)
+{
+    int n = 0;
+    for (auto h : r.hitAt) n += h >= a && h < b;
+    return n;
+}
+
+static void stepModesRestAndTie()
+{
+    Sequencer s;
+    s.prepare (kFs);
+    s.setTempo (120.0f);
+    for (int i = 0; i < 16; ++i) { s.setStepPitch (i, (float) i); s.setStepVelocity (i, 0.1f * (float) (i + 1)); }
+    s.setStepMode (1, Sequencer::Rest);
+    s.setStepMode (2, Sequencer::Tie);
+    auto r = runSeq (s, 4);
+    CHECK (hitsBetween (r, r.clockAt[0], r.clockAt[1]) == 1, "PLAY: %d hits", hitsBetween (r, r.clockAt[0], r.clockAt[1]));
+    CHECK (hitsBetween (r, r.clockAt[1], r.clockAt[2]) == 0, "REST hit");
+    CHECK (r.pitchAt[1] == 0.0f && std::abs (r.velAt[1] - 0.1f) < 1e-6f, "REST moved pitch/vel: %f %f", r.pitchAt[1], r.velAt[1]);
+    CHECK (hitsBetween (r, r.clockAt[2], r.clockAt[3]) == 0, "TIE hit");
+    CHECK (std::abs (r.pitchAt[2] - 2.0f) < 1e-4f && std::abs (r.velAt[2] - 0.1f) < 1e-6f, "TIE: pitch %f (want 2), vel %f (want 0.1)", r.pitchAt[2], r.velAt[2]);
+    CHECK (hitsBetween (r, r.clockAt[3], r.clockAt[4]) == 1 && std::abs (r.pitchAt[3] - 3.0f) < 1e-4f, "PLAY after TIE");
+}
+
+static void ratchetsSpreadInsideTheStep()
+{
+    for (float swing : { 0.5f, 0.65f })
+    {
+        Sequencer s;
+        s.prepare (kFs);
+        s.setTempo (120.0f);
+        s.setSwing (swing);
+        s.setStepMode (0, Sequencer::Ratchet3);
+        s.setStepMode (1, Sequencer::Ratchet4);
+        s.setStepMode (2, Sequencer::Ratchet2);
+        auto r = runSeq (s, 3);
+        for (int k = 0; k < 3; ++k)
+        {
+            const int want = k == 0 ? 3 : (k == 1 ? 4 : 2);
+            const long a = r.clockAt[(size_t) k], b = r.clockAt[(size_t) k + 1];
+            CHECK (hitsBetween (r, a, b) == want, "swing %.2f step %d: %d hits, want %d", swing, k, hitsBetween (r, a, b), want);
+            int j = 0;
+            for (auto h : r.hitAt)
+                if (h >= a && h < b)
+                {
+                    const double ideal = a + (double) (b - a) * j / want;
+                    CHECK (std::abs ((double) h - ideal) <= 2.0, "swing %.2f step %d hit %d at %ld, want %.0f", swing, k, j, h, ideal);
+                    ++j;
+                }
+        }
+    }
+}
+
+static void ratchetsFollowTheHost()
+{
+    Sequencer s;
+    s.prepare (kFs);
+    s.setStepMode (0, Sequencer::Ratchet4);
+    s.setRunning (true);
+    int hits = 0;
+    for (int n = 0; n < 1000; ++n)   // step 0 spans host positions 0..1
+    {
+        s.processHost (n / 1000.0);
+        hits += s.hitNow();
+    }
+    CHECK (hits == 4, "host-locked x4: %d hits", hits);
+}
+
+static void probabilityGatesSteps()
+{
+    {
+        Sequencer s;
+        s.prepare (kFs);
+        s.setTempo (600.0f);
+        s.setRandomSeed (42);
+        for (int i = 0; i < 16; ++i) s.setStepProbability (i, 0.5f);
+        auto r = runSeq (s, 400);
+        const int hits = hitsBetween (r, 0, r.clockAt.back());
+        CHECK (hits > 160 && hits < 240, "50 %%: %d of 400 steps", hits);
+    }
+    {
+        Sequencer s;
+        s.prepare (kFs);
+        s.setTempo (600.0f);
+        s.setLaneLength (3, 2);   // PROB lane: 2 steps, 100 % / 0 %
+        s.setStepProbability (0, 1.0f);
+        s.setStepProbability (1, 0.0f);
+        s.setStepMode (2, Sequencer::Ratchet3);   // step 3 sits on PROB step 1 (100 %)
+        s.setStepMode (3, Sequencer::Ratchet3);   // step 4 sits on PROB step 2 (0 %): no hit at all
+        auto r = runSeq (s, 8);
+        for (int k = 0; k < 8; ++k)
+        {
+            const int want = (k % 2 == 1) ? 0 : (k == 2 ? 3 : 1);
+            CHECK (hitsBetween (r, r.clockAt[(size_t) k], r.clockAt[(size_t) k + 1]) == want, "step %d: %d hits, want %d",
+                   k, hitsBetween (r, r.clockAt[(size_t) k], r.clockAt[(size_t) k + 1]), want);
+        }
+    }
+}
+
+// Whole processor: REST lets a hit ring out instead of a new attack; old presets play every step
+static void restStepsInTheSynth()
+{
+    auto energy = [] (bool rests)
+    {
+        DFAMSynthAudioProcessor p;
+        deterministicPatch (p);
+        slowClock (p);
+        setParam (p, "vcaDecay", 60.0f);
+        for (int i = 2; i <= 8 && rests; ++i)
+            setParam (p, ("seqMode" + juce::String (i)).toRawUTF8(), 1.0f);   // REST
+        const auto buf = renderProc (p, 1.5);
+        return std::pair<double, double> { rms (slice (buf, 0.0, 0.2)), rms (slice (buf, 1.0, 1.3)) };
+    };
+    const auto play = energy (false), rest = energy (true);
+    CHECK (play.second > 0.01 && rest.second < play.second * 0.05, "REST steps still sound: %f vs %f", rest.second, play.second);
+    CHECK (std::abs (rest.first - play.first) < play.first * 0.05, "step 1 changed: %f vs %f", rest.first, play.first);
+
+    DFAMSynthAudioProcessor p;
+    CHECK ((int) getParam (p, "seqMode5") == 0 && getParam (p, "seqProb5") == 1.0f && (int) getParam (p, "lenProb") == 8, "defaults");
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -2706,6 +2853,11 @@ static const Test tests[] = {
     { "lfoDivisionNames", lfoDivisionNames },
     { "lfoSyncRateUsesDivision", lfoSyncRateUsesDivision },
     { "lfoKnobShowsDivisionsWhenSynced", lfoKnobShowsDivisionsWhenSynced },
+    { "stepModesRestAndTie", stepModesRestAndTie },
+    { "ratchetsSpreadInsideTheStep", ratchetsSpreadInsideTheStep },
+    { "ratchetsFollowTheHost", ratchetsFollowTheHost },
+    { "probabilityGatesSteps", probabilityGatesSteps },
+    { "restStepsInTheSynth", restStepsInTheSynth },
 };
 
 int main (int argc, char* argv[])

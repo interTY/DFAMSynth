@@ -49,12 +49,19 @@ namespace
         void common (const juce::String& name)
         {
             // Whole-patch randomize: stop lane auto-randomizers from overwriting it
-            for (auto* key : { "pitch", "vel", "pan", "lane1", "lane2", "lane3", "lane4", "lane5" })
+            for (auto* key : { "pitch", "vel", "prob", "pan", "lane1", "lane2", "lane3", "lane4", "lane5" })
                 state.state.setProperty (juce::String ("autoRnd_") + key, 0, nullptr);
             state.state.setProperty ("presetName", name, nullptr);
             for (auto* key : { "beatKick", "beatSnare", "beatPattern", "beatStyle", "beatDrums", "beatSnareLane4", "beatSnareLane5" })
                 state.state.removeProperty (key, nullptr);
 
+            // every step plays, always (beats write their rests below)
+            for (int i = 1; i <= 16; ++i)
+            {
+                set ("seqMode" + juce::String (i), 0.0f);
+                set ("seqProb" + juce::String (i), 1.0f);
+            }
+            set ("lenProb", 8.0f);
             set ("seqPitchMod", 0.0f);   // sequencer pitch -> both VCOs
             set ("seqDirection", 0.0f);
             set ("drone", 0.0f);
@@ -177,6 +184,7 @@ namespace
             w.step ("seqPitch", i, pitch);
             w.step ("seqVel", i, vel);
             w.step ("seqPan", i, pan);
+            w.step ("seqMode", i, pattern[i] == '-' ? 1.0f : 0.0f);   // a rest lets the last hit ring
             waveSteps[i] = (wave - 0.5f) * 0.5f;
         }
     }
@@ -392,7 +400,7 @@ void Randomizer::randomizeRhythm (APVTS& state, juce::Random& rng)
 
     float waveSteps[8] = {};
     writeHits (w, pattern, d, waveSteps);
-    for (auto* prefix : { "seqPitch", "seqVel", "seqPan" })
+    for (auto* prefix : { "seqPitch", "seqVel", "seqPan", "seqMode" })
         copyFirstEight (w, prefix);
 
     // lanes that follow the hits: a free lane on VCO1 WAVE, the snare lanes L4/L5
@@ -442,12 +450,10 @@ void Randomizer::randomizeKit (APVTS& state, juce::Random& rng)
         style = &beatStyles[rng.nextInt (juce::numElementsInArray (beatStyles))];
 
     // the rhythm: kept as it is
-    juce::StringArray keepIds { "tempo", "tempoMult", "swing", "seqDirection", "lenPitch", "lenVel", "lenPan" };
+    juce::StringArray keepIds { "tempo", "tempoMult", "swing", "seqDirection", "lenPitch", "lenVel", "lenPan", "lenProb" };
     for (int i = 1; i <= 16; ++i)
-    {
-        keepIds.add ("seqVel" + juce::String (i));
-        keepIds.add ("seqPan" + juce::String (i));
-    }
+        for (auto* prefix : { "seqVel", "seqPan", "seqMode", "seqProb" })
+            keepIds.add (prefix + juce::String (i));
     juce::Array<float> kept;
     for (auto& id : keepIds)
         kept.add (state.getRawParameterValue (id)->load());
@@ -683,7 +689,7 @@ void beatInStyle (APVTS& state, juce::Random& rng, const BeatStyle& style, const
     // velocity, so the rhythm and the drum roles stay intact)
     juce::StringArray evolving { "pan" };
     evolving.addArray (rollFreeLanes (w, waveSteps, true, 0));
-    for (auto* prefix : { "seqPitch", "seqVel", "seqPan" })
+    for (auto* prefix : { "seqPitch", "seqVel", "seqPan", "seqMode" })
         copyFirstEight (w, prefix);
 
     // ---- Snare type: its own character, on the snare steps only (lanes L4/L5)
@@ -965,7 +971,7 @@ void Randomizer::randomizeGroove (APVTS& state, juce::Random& rng)
     state.state.setProperty ("presetName", juce::String ("Groove / ") + bassTypes[bass], nullptr);
 
     // 8 or 16 steps: the second bar repeats the first with two notes changed
-    for (auto* prefix : { "seqPitch", "seqVel", "seqPan" })
+    for (auto* prefix : { "seqPitch", "seqVel", "seqPan", "seqMode" })
         copyFirstEight (w, prefix);
     const bool longBar = w.chance (0.5f);
     if (longBar)

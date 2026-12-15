@@ -7,6 +7,8 @@ Sequencer::Sequencer()
     stepPitch.fill(0.0f);
     stepVelocity.fill(0.8f);
     stepPan.fill(0.0f);       // center
+    stepMode.fill(Play);
+    stepProb.fill(1.0f);
 }
 
 void Sequencer::prepare(double newSampleRate)
@@ -21,6 +23,48 @@ void Sequencer::reset()
     tick = 0;
     sampleCounter = 0.0;
     lastHostTick = -1;
+    pitchTick = velTick = panTick = 0;
+    ratchetHits = ratchetDone = 0;
+    hit = false;
+}
+
+void Sequencer::setStepMode(int step, int mode)
+{
+    if (step >= 0 && step < MAX_STEPS)
+        stepMode[static_cast<size_t>(step)] = std::clamp(mode, static_cast<int>(Play), static_cast<int>(Ratchet4));
+}
+
+void Sequencer::setStepProbability(int step, float probability)
+{
+    if (step >= 0 && step < MAX_STEPS)
+        stepProb[static_cast<size_t>(step)] = std::clamp(probability, 0.0f, 1.0f);
+}
+
+void Sequencer::beginStep()
+{
+    ratchetHits = ratchetDone = 0;
+    const int mode = stepMode[static_cast<size_t>(lanePosition(tick, laneLength[0], direction))];
+    if (mode == Rest)
+        return;
+    const float p = stepProb[static_cast<size_t>(lanePosition(tick, laneLength[3], direction))];
+    if (p < 1.0f && rng.nextFloat() >= p)
+        return;   // failed its chance: a rest, ratchets included
+    pitchTick = panTick = tick;
+    if (mode == Tie)
+        return;
+    velTick = tick;
+    ratchetHits = mode == Play ? 1 : mode - Ratchet2 + 2;
+    ratchetDone = 1;
+    hit = true;
+}
+
+void Sequencer::ratchetAt(double fractionOfStep)
+{
+    if (ratchetDone < ratchetHits && fractionOfStep * ratchetHits >= ratchetDone)
+    {
+        ++ratchetDone;
+        hit = true;
+    }
 }
 
 void Sequencer::setTempo(float bpm)
@@ -89,7 +133,7 @@ int Sequencer::lanePosition(long long t, int length, int dir)
 
 void Sequencer::setLaneLength(int fixedLane, int length)
 {
-    if (fixedLane >= 0 && fixedLane < 3)
+    if (fixedLane >= 0 && fixedLane < 4)
         laneLength[static_cast<size_t>(fixedLane)] = std::clamp(length, 1, MAX_STEPS);
 }
 
@@ -100,8 +144,11 @@ void Sequencer::stepForward()
 
 void Sequencer::advanceStep()
 {
+    // manual: always sounds (the caller triggers), whatever the mode
     stepForward();
     sampleCounter = 0.0;
+    pitchTick = velTick = panTick = tick;
+    ratchetHits = ratchetDone = 0;
 }
 
 double Sequencer::onBeatFraction() const
@@ -113,6 +160,7 @@ double Sequencer::onBeatFraction() const
 
 bool Sequencer::process()
 {
+    hit = false;
     if (!running)
         return false;
 
@@ -120,6 +168,7 @@ bool Sequencer::process()
     {
         pendingStartTrigger = false;
         sampleCounter = 0.0;
+        beginStep();
         return true;  // step 1 sounds as soon as the sequencer starts
     }
 
@@ -135,14 +184,17 @@ bool Sequencer::process()
     {
         sampleCounter -= currentStepLength;
         stepForward();
+        beginStep();
         return true;
     }
 
+    ratchetAt(sampleCounter / currentStepLength);
     return false;
 }
 
 bool Sequencer::processHost(double stepPosition)
 {
+    hit = false;
     if (!running)
         return false;
 
@@ -153,12 +205,20 @@ bool Sequencer::processHost(double stepPosition)
     const long long hostTick = static_cast<long long>(pairIndex) * 2 + (frac >= onBeatFraction() ? 1 : 0);
 
     if (hostTick == lastHostTick)
+    {
+        // ratchets: how far into the (swung) step the host is
+        const double onFrac = onBeatFraction();
+        const bool off = (hostTick % 2) != 0;
+        const double start = off ? onFrac : 0.0, len = off ? 1.0 - onFrac : onFrac;
+        ratchetAt((frac - start) / len);
         return false;
+    }
 
     lastHostTick = hostTick;
     pendingStartTrigger = false;
     // Every lane is locked to the host's song position, in every direction
     tick = hostTick < 0 ? 0 : hostTick;
+    beginStep();
     return true;
 }
 
@@ -166,18 +226,18 @@ float Sequencer::getCurrentPitchMultiplier() const
 {
     // Convert semitones to frequency multiplier
     // multiplier = 2^(semitones/12)
-    float semitones = stepPitch[static_cast<size_t>(lanePosition(tick, laneLength[0], direction))];
+    float semitones = stepPitch[static_cast<size_t>(lanePosition(pitchTick, laneLength[0], direction))];
     return std::pow(2.0f, semitones / 12.0f);
 }
 
 float Sequencer::getCurrentVelocity() const
 {
-    return stepVelocity[static_cast<size_t>(lanePosition(tick, laneLength[1], direction))];
+    return stepVelocity[static_cast<size_t>(lanePosition(velTick, laneLength[1], direction))];
 }
 
 float Sequencer::getCurrentPan() const
 {
-    return stepPan[static_cast<size_t>(lanePosition(tick, laneLength[2], direction))];
+    return stepPan[static_cast<size_t>(lanePosition(panTick, laneLength[2], direction))];
 }
 
 void Sequencer::updateTiming()

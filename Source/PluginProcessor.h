@@ -218,7 +218,7 @@ private:
     std::array<std::atomic<float>*, LaneTargets::kNumFreeLanes> laneGlideParams = {};
     std::array<std::array<std::atomic<float>*, Sequencer::MAX_STEPS>, LaneTargets::kNumFreeLanes> laneStepParams = {};
     std::array<std::atomic<float>*, LaneTargets::kNumFreeLanes> laneLenParams = {};
-    std::array<std::atomic<float>*, 3> fixedLenParams = {};
+    std::array<std::atomic<float>*, 4> fixedLenParams = {};   // pitch, vel, pan, prob
     std::atomic<float>* droneParam = nullptr;
 
     // Glide/portamento state
@@ -238,6 +238,8 @@ private:
 
     std::array<std::atomic<float>*, Sequencer::MAX_STEPS> seqPitchParams = {};
     std::array<std::atomic<float>*, Sequencer::MAX_STEPS> seqVelParams = {};
+    std::array<std::atomic<float>*, Sequencer::MAX_STEPS> seqModeParams = {};
+    std::array<std::atomic<float>*, Sequencer::MAX_STEPS> seqProbParams = {};
     std::array<std::atomic<float>*, Sequencer::MAX_STEPS> seqPanParams = {};
 
     // Delay parameters

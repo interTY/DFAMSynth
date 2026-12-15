@@ -10,6 +10,10 @@ public:
     static constexpr int NUM_STEPS = 8;    // default lane length
     static constexpr int MAX_STEPS = 16;
 
+    // What a step does (STEP row). REST: nothing, the last hit rings on.
+    // TIE: no hit, pitch and pan move on. Ratchet: N hits spread over the step.
+    enum StepMode { Play = 0, Rest, Tie, Ratchet2, Ratchet3, Ratchet4 };
+
     // Position (0-based) of a lane of the given length after `tick` clock steps
     // since start. direction: 0 forward, 1 backward (1, L, L-1 ...), 2 ping-pong.
     static int lanePosition(long long tick, int length, int direction);
@@ -31,6 +35,17 @@ public:
     // Set pan for a step (-1 to +1, where -1=left, 0=center, +1=right)
     void setStepPan(int step, float pan);
 
+    // Step mode (StepMode) and probability (0..1) of a step. The mode is read at
+    // the PITCH lane's position, the probability at the PROB lane's (lane 3).
+    void setStepMode(int step, int mode);
+    void setStepProbability(int step, float probability);
+    void setRandomSeed(juce::int64 seed) { rng.setSeed(seed); }
+
+    // True if the envelopes fire on this sample (after process / processHost):
+    // a step that sounds, or a ratchet repeat. Clock steps that rest, tie or
+    // fail their probability give false.
+    bool hitNow() const { return hit; }
+
     // Start/stop the sequencer
     void setRunning(bool shouldRun);
     bool isRunning() const { return running; }
@@ -46,7 +61,7 @@ public:
     // Clock steps since start (or the host's step index when host-locked)
     long long getTick() const { return tick; }
     int getDirection() const { return direction; }
-    // Length (1..16) of a fixed lane: 0 pitch, 1 velocity, 2 pan
+    // Length (1..16) of a fixed lane: 0 pitch, 1 velocity, 2 pan, 3 probability
     void setLaneLength(int fixedLane, int length);
 
     // Manually advance to next step
@@ -59,6 +74,8 @@ public:
     // Returns true if a new step was triggered this sample.
     bool processHost(double stepPosition);
 
+    // Pitch / velocity / pan of the step that last sounded (a REST keeps them,
+    // a TIE moves pitch and pan)
     // Get the current step's pitch multiplier (for oscillator frequency)
     float getCurrentPitchMultiplier() const;
 
@@ -77,7 +94,7 @@ private:
     double samplesPerStep = 0.0;
     double sampleCounter = 0.0;
     long long tick = 0;
-    std::array<int, 3> laneLength { NUM_STEPS, NUM_STEPS, NUM_STEPS };
+    std::array<int, 4> laneLength { NUM_STEPS, NUM_STEPS, NUM_STEPS, NUM_STEPS };
     bool running = false;
     float swing = 0.5f;            // 0-1, where 0.5 = no swing
     int direction = 0;             // 0=forward, 1=backward, 2=pingpong
@@ -86,6 +103,15 @@ private:
 
     void stepForward();
     double onBeatFraction() const;
+    void beginStep();                      // a clock step: decide mode, probability, ratchets
+    void ratchetAt(double fractionOfStep); // fire the repeats due by this point of the step
+
+    std::array<int, MAX_STEPS> stepMode {};
+    std::array<float, MAX_STEPS> stepProb {};
+    juce::Random rng;
+    long long pitchTick = 0, velTick = 0, panTick = 0;   // steps that last sounded
+    int ratchetHits = 0, ratchetDone = 0;
+    bool hit = false;
 
     std::array<float, MAX_STEPS> stepPitch = {};      // semitones
     std::array<float, MAX_STEPS> stepVelocity = {};   // 0-1
