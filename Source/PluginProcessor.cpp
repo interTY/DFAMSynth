@@ -1180,6 +1180,8 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             }
         }
 
+        // a note tied into the next step (TIE) holds its volume
+        vcaEnv.setHold(sequencer.isRunning() && sequencer.holdNow() && !droneOn);
         if (hitTrigger && !droneOn)  // drone: envelopes don't retrigger
         {
             float velocity = sequencer.getCurrentVelocity();

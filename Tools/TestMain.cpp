@@ -2859,6 +2859,33 @@ static void grooveUsesStepModes()
     CHECK (ties >= 10 && ratchets >= 4 && chancy >= 8 && rests >= 20, "ties %d ratchets %d chancy %d rests %d", ties, ratchets, chancy, rests);
 }
 
+// TIE holds the note: no decay through the tied step, pitch moves on, then it decays
+static void tieHoldsTheNote()
+{
+    auto render = [] (bool tie)
+    {
+        DFAMSynthAudioProcessor p;
+        deterministicPatch (p);
+        slowClock (p);                       // 0.5 s steps
+        setParam (p, "vcaDecay", 250.0f);
+        setParam (p, "pitchGlide", 0.0f);
+        setParam (p, "vco1EgAmt", 0.0f);
+        setParam (p, "vco2EgAmt", 0.0f);
+        setParam (p, "seqPitch2", 12.0f);
+        setParam (p, "seqMode2", tie ? 2.0f : 1.0f);   // TIE or REST
+        for (int i = 3; i <= 8; ++i) setParam (p, ("seqMode" + juce::String (i)).toRawUTF8(), 1.0f);
+        return renderProc (p, 1.6);
+    };
+    const auto t = render (true), r = render (false);
+    const double start = rms (slice (t, 0.02, 0.08)), tied = rms (slice (t, 0.85, 0.95)), after = rms (slice (t, 1.4, 1.5));
+    CHECK (tied > start * 0.5, "tied step decayed: %f vs %f at the hit", tied, start);
+    CHECK (after < tied * 0.1, "no decay after the tie: %f vs %f", after, tied);
+    CHECK (rms (slice (r, 0.85, 0.95)) < start * 0.05, "REST should have decayed: %f", rms (slice (r, 0.85, 0.95)));
+    auto crossings = [] (const std::vector<float>& y) { int n = 0; for (size_t i = 1; i < y.size(); ++i) n += (y[i - 1] < 0) != (y[i] < 0); return n; };
+    const int c1 = crossings (slice (t, 0.1, 0.4)), c2 = crossings (slice (t, 0.6, 0.9));
+    CHECK (c2 > c1 * 1.6, "pitch did not move up on the tie: %d vs %d crossings", c2, c1);
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -2983,6 +3010,7 @@ static const Test tests[] = {
     { "probDiceIsGentle", probDiceIsGentle },
     { "probRowDiceButton", probRowDiceButton },
     { "grooveUsesStepModes", grooveUsesStepModes },
+    { "tieHoldsTheNote", tieHoldsTheNote },
 };
 
 int main (int argc, char* argv[])

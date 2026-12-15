@@ -60,6 +60,8 @@ float Envelope::process()
     }
 
     float output = currentValue;
+    if (hold)
+        return output;
 
     // Exponential decay
     currentValue *= decayCoeff;

@@ -46,6 +46,10 @@ public:
     // fail their probability give false.
     bool hitNow() const { return hit; }
 
+    // True while the sounding note is tied (a step followed by TIE, and the
+    // TIE steps): the VCA holds instead of decaying until the step after the tie
+    bool holdNow() const { return holding; }
+
     // Start/stop the sequencer
     void setRunning(bool shouldRun);
     bool isRunning() const { return running; }
@@ -112,6 +116,8 @@ private:
     long long pitchTick = 0, velTick = 0, panTick = 0;   // steps that last sounded
     int ratchetHits = 0, ratchetDone = 0;
     bool hit = false;
+    bool holding = false;
+    bool nextIsTie() const;
 
     std::array<float, MAX_STEPS> stepPitch = {};      // semitones
     std::array<float, MAX_STEPS> stepVelocity = {};   // 0-1

@@ -25,7 +25,7 @@ void Sequencer::reset()
     lastHostTick = -1;
     pitchTick = velTick = panTick = 0;
     ratchetHits = ratchetDone = 0;
-    hit = false;
+    hit = holding = false;
 }
 
 void Sequencer::setStepMode(int step, int mode)
@@ -40,9 +40,15 @@ void Sequencer::setStepProbability(int step, float probability)
         stepProb[static_cast<size_t>(step)] = std::clamp(probability, 0.0f, 1.0f);
 }
 
+bool Sequencer::nextIsTie() const
+{
+    return stepMode[static_cast<size_t>(lanePosition(tick + 1, laneLength[0], direction))] == Tie;
+}
+
 void Sequencer::beginStep()
 {
     ratchetHits = ratchetDone = 0;
+    holding = false;
     const int mode = stepMode[static_cast<size_t>(lanePosition(tick, laneLength[0], direction))];
     if (mode == Rest)
         return;
@@ -50,6 +56,9 @@ void Sequencer::beginStep()
     if (p < 1.0f && rng.nextFloat() >= p)
         return;   // failed its chance: a rest, ratchets included
     pitchTick = panTick = tick;
+    // a note held into a TIE, and the tied step itself: the VCA holds until the
+    // first step after the tie starts
+    holding = mode == Tie || nextIsTie();
     if (mode == Tie)
         return;
     velTick = tick;
@@ -149,6 +158,7 @@ void Sequencer::advanceStep()
     sampleCounter = 0.0;
     pitchTick = velTick = panTick = tick;
     ratchetHits = ratchetDone = 0;
+    holding = false;
 }
 
 double Sequencer::onBeatFraction() const

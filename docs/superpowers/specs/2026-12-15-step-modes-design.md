@@ -26,7 +26,10 @@ rows shorter, make the window taller.**
 - **REST**: nothing happens. The previous hit rings out. Pitch, velocity and
   pan stay on the step that last sounded.
 - **TIE**: no trigger. Pitch (with glide) and pan move to this step; velocity
-  stays.
+  stays. The note is held: the VCA stops decaying from the hit before the tie
+  through the last tied step, then decays normally. The filter envelope keeps
+  running, as on a 303. (Changed after the user's report "tie does not seem
+  to work": the note had already decayed by the time the tied step came.)
 - **×N**: like PLAY, plus N-1 more hits spaced evenly inside the step. The
   spacing follows the actual step length, including swing, in both free and
   host-locked mode. Every hit has the step's velocity.
