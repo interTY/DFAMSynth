@@ -156,6 +156,7 @@ public:
 
     void setActiveStep (int step);
     juce::Rectangle<float> cellBounds (int step) const;
+    juce::String paramIdOf (int step) const { return params[(size_t) step] != nullptr ? params[(size_t) step]->paramID : juce::String(); }
 
 private:
     int stepAt (float x) const;
@@ -169,6 +170,38 @@ private:
     bool snap, bipolar = false;
     int activeStep = -1, hoverStep = -1, lastDragStep = -1;
     bool dragging = false;
+};
+
+//==============================================================================
+// STEP row: what each step does. Click cycles PLAY > REST > TIE > x2 > x3 > x4,
+// right-click resets to PLAY. Follows the PITCH lane's length and play-head.
+class StepModeRow : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    static constexpr int kSteps = 16;
+    StepModeRow (APVTS& state, const juce::String& modePrefix, const juce::String& lengthParamID);
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+
+    void setActiveStep (int step);
+    void cycleStep (int step);
+    void resetStep (int step);
+    // Cell text: the step number for PLAY, "-" REST, "~" TIE (drawn as an arc), "x2".."x4"
+    static juce::String labelFor (int mode, int step);
+
+private:
+    juce::Rectangle<float> cellBounds (int step) const;
+    int modeOf (int step) const { return juce::roundToInt (modes[(size_t) step]); }
+    void setMode (int step, int mode);
+
+    std::array<juce::RangedAudioParameter*, kSteps> params {};
+    std::array<std::unique_ptr<juce::ParameterAttachment>, kSteps> attachments;
+    std::array<float, kSteps> modes {};
+    std::unique_ptr<juce::ParameterAttachment> lengthAttachment;
+    int length = kSteps, activeStep = -1, hoverStep = -1;
 };
 
 //==============================================================================

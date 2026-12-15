@@ -26,6 +26,7 @@ namespace
     const LaneSpec laneSpecs[] = {
         { "PITCH",     "pitch", "seqPitch", true,  -24.0f, 24.0f, "pitchGlide", -1, "lenPitch" },
         { "VELOCITY",  "vel",   "seqVel",   false,   0.0f,  1.0f, nullptr,      -1, "lenVel" },
+        { "PROB",      "prob",  "seqProb",  false,   0.0f,  1.0f, nullptr,      -1, "lenProb" },
         { "PAN",       "pan",   "seqPan",   false,  -1.0f,  1.0f, "panGlide",   -1, "lenPan" },
         { "L1",        "lane1", "lane1_",   false,  -1.0f,  1.0f, "laneGlide1",  0, "laneLen1" },
         { "L2",        "lane2", "lane2_",   false,  -1.0f,  1.0f, "laneGlide2",  1, "laneLen2" },
@@ -33,7 +34,7 @@ namespace
         { "L4",        "lane4", "lane4_",   false,  -1.0f,  1.0f, "laneGlide4",  3, "laneLen4" },
         { "L5",        "lane5", "lane5_",   false,  -1.0f,  1.0f, "laneGlide5",  4, "laneLen5" },
     };
-    constexpr int numLanes = 8;
+    constexpr int numLanes = 9;   // rows: pitch, velocity, prob, pan, L1..L5 (= processor lane rows)
 }
 
 //==============================================================================
@@ -201,7 +202,7 @@ public:
         if (shownStep != displayedStep)
         {
             displayedStep = shownStep;
-            repaint (stepHeaderArea);
+            if (stepRow != nullptr) stepRow->setActiveStep (shownStep);
         }
         // every lane has its own play-head (lanes can have different lengths)
         for (int l = 0; l < numLanes && l < (int) lanes.size(); ++l)
@@ -383,6 +384,7 @@ private:
     juce::TextButton freezeButton { "FREEZE" };
     juce::Rectangle<int> seqPanel, stepHeaderArea, laneHeaderArea;
     int displayedStep = -1, lastTriggerCount = 0;
+    std::unique_ptr<StepModeRow> stepRow;
     long long autoStepCounter = 0;
     std::array<long long, numLanes> autoLastBlock {};
     juce::Random rng;
@@ -565,6 +567,11 @@ private:
             for (int s = 1; s <= StepLane::kSteps; ++s)
                 ids.add (laneSpecs[l].idPrefix + juce::String (s));
             lanes.push_back (std::make_unique<StepLane> (state, ids, laneSpecs[l].snap, laneSpecs[l].lenId));
+            if (l == 0)
+            {
+                stepRow = std::make_unique<StepModeRow> (state, "seqMode", "lenPitch");   // follows PITCH
+                addAndMakeVisible (*stepRow);
+            }
             lengthBoxes[(size_t) l] = std::make_unique<LengthBox> (state, laneSpecs[l].lenId);
             addAndMakeVisible (*lengthBoxes[(size_t) l]);
             addAndMakeVisible (*lanes.back());
@@ -728,7 +735,7 @@ private:
 
     void layoutSequencer()
     {
-        seqPanel = { margin, 564, getWidth() - 2 * margin, 284 };
+        seqPanel = { margin, 564, getWidth() - 2 * margin, 318 };
         sections.push_back ({ "SEQUENCER", seqPanel });
 
         auto inner = seqPanel.reduced (12, 0).withTrimmedTop (sectionHeader + 4).withTrimmedBottom (10);
@@ -755,9 +762,10 @@ private:
 
         // Lane headers + lanes
         laneHeaderArea = inner.removeFromLeft (300);
-        laneHeaderArea.removeFromTop (20);
+        laneHeaderArea.removeFromTop (26);
         inner.removeFromLeft (6);
-        stepHeaderArea = inner.removeFromTop (20);
+        stepHeaderArea = inner.removeFromTop (26);
+        if (stepRow != nullptr) stepRow->setBounds (stepHeaderArea);
 
         const int laneH = inner.getHeight() / numLanes;
         for (int l = 0; l < numLanes; ++l)
@@ -784,7 +792,7 @@ private:
 
     void layoutBottom()
     {
-        const int y = 856, h = 94;
+        const int y = 890, h = 94;
         modPanel = { margin, y, 776, h };
         sections.push_back ({ "MOD MATRIX", modPanel });
 
@@ -829,24 +837,7 @@ private:
 
     void paintSequencerChrome (juce::Graphics& g)
     {
-        // Step numbers
-        if (! lanes.empty())
-        {
-            for (int s = 0; s < StepLane::kSteps; ++s)
-            {
-                auto cell = lanes[0]->cellBounds (s).translated ((float) lanes[0]->getX(), 0.0f);
-                auto r = juce::Rectangle<float> (cell.getX(), (float) stepHeaderArea.getY(), cell.getWidth(), (float) stepHeaderArea.getHeight());
-                const bool active = (s == displayedStep);
-                if (active)
-                {
-                    g.setColour (Theme::accent);
-                    g.fillRoundedRectangle (r.withSizeKeepingCentre (26.0f, 15.0f), 7.5f);
-                }
-                g.setFont (Theme::legend (11.0f));
-                g.setColour (active ? Theme::bg : Theme::textDim);
-                g.drawText (juce::String (s + 1), r.toNearestInt(), juce::Justification::centred, false);
-            }
-        }
+        // Step numbers: the STEP row (StepModeRow) draws them
 
         // Lane names
         g.setFont (Theme::legend (10.5f));

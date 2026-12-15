@@ -511,7 +511,8 @@ static void editorFitScale()
 {
     using E = DFAMSynthAudioProcessorEditor;
     const double hostDpiAware = E::fitScale ({ 0, 0, 1920, 1040 }, 2.0, false);   // 4K @ 200 %, logical
-    CHECK (std::abs (hostDpiAware - 1.0) < 1e-9, "4K@200%% in a DPI-aware host: scale %.3f, want 1", hostDpiAware);
+    const double want = std::min (1.0, (1040.0 - 70.0) / E::designHeight);   // 992 px tall: a touch under 1 on 1080p
+    CHECK (std::abs (hostDpiAware - want) < 1e-9, "4K@200%% in a DPI-aware host: scale %.3f, want %.3f", hostDpiAware, want);
     const double standalone = E::fitScale ({ 0, 0, 2560, 1392 }, 1.5, true);      // 1440p @ 150 %, physical
     CHECK (standalone > 0.85 && standalone < 0.92, "1440p@150%% physical: scale %.3f, want ~0.89", standalone);
     const double tiny = E::fitScale ({ 0, 0, 600, 400 }, 1.0, false);
@@ -1027,7 +1028,7 @@ static void shrinkLengthWhilePlaying()
     const auto y = renderBlocks (p, 1.0, 64, false);
     float peak;
     CHECK (allFiniteAndBelow (y, 2.0f, peak), "after shrinking: peak %g", peak);
-    CHECK (p.getLanePosition (3) >= 0 && p.getLanePosition (3) < 4, "L1 position %d after length 4", p.getLanePosition (3));
+    CHECK (p.getLanePosition (4) >= 0 && p.getLanePosition (4) < 4, "L1 position %d after length 4", p.getLanePosition (4));   // rows: pitch, vel, prob, pan, L1..
 }
 
 // ---- Delay sync --------------------------------------------------------------
@@ -2513,7 +2514,7 @@ static void randomButtonsAreIcons()
         CHECK (b->getButtonText().isEmpty() && b->getProperties()["icon"].toString().isNotEmpty(), "%s is not an icon", name);
         CHECK (b->getTooltip().isNotEmpty() && b->isVisible() && b->getWidth() <= 50, "%s: no tooltip / hidden / too wide", name);
     }
-    CHECK (countIconButtons (*ed, "dice") == 8, "lane RND buttons: %d dice icons", countIconButtons (*ed, "dice"));
+    CHECK (countIconButtons (*ed, "dice") == 9, "lane RND buttons: %d dice icons", countIconButtons (*ed, "dice"));
     for (auto* name : { "randomBeat", "randomRhythm", "randomKit" })
         if (findButton (*ed, name) == nullptr) return;
 
@@ -2739,6 +2740,56 @@ static void restStepsInTheSynth()
     CHECK ((int) getParam (p, "seqMode5") == 0 && getParam (p, "seqProb5") == 1.0f && (int) getParam (p, "lenProb") == 8, "defaults");
 }
 
+template <typename T>
+static void findAll (juce::Component& root, std::vector<T*>& out)
+{
+    if (auto* t = dynamic_cast<T*> (&root)) out.push_back (t);
+    for (auto* c : root.getChildren()) findAll (*c, out);
+}
+
+// STEP row above the lanes: click cycles PLAY > REST > TIE > x2 > x3 > x4, right-click = PLAY
+static void stepRowCyclesModes()
+{
+    DFAMSynthAudioProcessor p;
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    std::vector<StepModeRow*> rows;
+    findAll (*ed, rows);
+    CHECK (rows.size() == 1, "%zu STEP rows", rows.size());
+    if (rows.size() != 1) return;
+    auto* row = rows[0];
+    for (int want : { 1, 2, 3, 4, 5, 0, 1 })
+    {
+        row->cycleStep (4);
+        CHECK ((int) getParam (p, "seqMode5") == want, "after click: %d, want %d", (int) getParam (p, "seqMode5"), want);
+    }
+    row->resetStep (4);
+    CHECK ((int) getParam (p, "seqMode5") == 0, "right-click did not reset");
+    CHECK ((int) getParam (p, "seqMode4") == 0, "other step changed");
+    CHECK (row->labelFor (0, 0) == "1" && row->labelFor (1, 6) == "-" && row->labelFor (2, 6) == "~" && row->labelFor (4, 6) == "x3",
+           "labels %s %s %s %s", row->labelFor (0, 0).toRawUTF8(), row->labelFor (1, 6).toRawUTF8(),
+           row->labelFor (2, 6).toRawUTF8(), row->labelFor (4, 6).toRawUTF8());
+}
+
+// PROB row under VELOCITY; the window grew, the rows did not shrink
+static void probRowAndTallerWindow()
+{
+    DFAMSynthAudioProcessor p;
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    ed->setSize (DFAMSynthAudioProcessorEditor::designWidth, DFAMSynthAudioProcessorEditor::designHeight);
+    CHECK (DFAMSynthAudioProcessorEditor::designHeight == 992, "design height %d", DFAMSynthAudioProcessorEditor::designHeight);
+    std::vector<StepLane*> lanes;
+    findAll (*ed, lanes);
+    CHECK (lanes.size() == 9, "%zu lanes", lanes.size());
+    for (auto* l : lanes)
+        CHECK (l->getHeight() >= 27, "lane height %d", l->getHeight());
+    if (lanes.size() == 9)
+    {
+        std::sort (lanes.begin(), lanes.end(), [] (auto* a, auto* b) { return a->getY() < b->getY(); });
+        CHECK (lanes[2]->getTooltip().isNotEmpty() && lanes[2]->paramIdOf (0) == "seqProb1", "third row is %s", lanes[2]->paramIdOf (0).toRawUTF8());
+    }
+    CHECK (countIconButtons (*ed, "dice") == 9, "%d RND dice", countIconButtons (*ed, "dice"));
+}
+
 // ---- runner ----------------------------------------------------------------
 
 struct Test { const char* name; void (*fn)(); };
@@ -2858,6 +2909,8 @@ static const Test tests[] = {
     { "ratchetsFollowTheHost", ratchetsFollowTheHost },
     { "probabilityGatesSteps", probabilityGatesSteps },
     { "restStepsInTheSynth", restStepsInTheSynth },
+    { "stepRowCyclesModes", stepRowCyclesModes },
+    { "probRowAndTallerWindow", probRowAndTallerWindow },
 };
 
 int main (int argc, char* argv[])

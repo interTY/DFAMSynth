@@ -78,8 +78,8 @@ public:
     }
 
     static float resoSyncFrequency(int mode, float vco1Semis);
-    // Current step of a sequencer row (0 pitch, 1 velocity, 2 pan, 3..7 = L1..L5)
-    int getLanePosition(int row) const { return row >= 0 && row < 8 ? uiLanePos[(size_t) row].load(std::memory_order_relaxed) : 0; }
+    // Current step of a sequencer row (0 pitch, 1 velocity, 2 prob, 3 pan, 4..8 = L1..L5)
+    int getLanePosition(int row) const { return row >= 0 && row < 9 ? uiLanePos[(size_t) row].load(std::memory_order_relaxed) : 0; }
     bool isSequencerRunning() const { return uiRunning.load(); }
     int getStepTriggerCount() const { return uiTriggerCount.load(); }
 
@@ -131,7 +131,7 @@ private:
 
     // UI-facing state
     std::atomic<int> uiStep { 0 };
-    std::array<std::atomic<int>, 8> uiLanePos { 0, 0, 0, 0, 0, 0, 0, 0 };
+    std::array<std::atomic<int>, 9> uiLanePos { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     std::array<std::atomic<float>, LaneTargets::kNumFreeLanes> laneDisplay { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };
     std::array<std::atomic<int>, LaneTargets::kNumFreeLanes> laneTargetNow { 0, 0, 0, 0, 0 };
     std::atomic<bool> uiRunning { false };

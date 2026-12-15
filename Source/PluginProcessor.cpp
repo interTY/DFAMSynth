@@ -1604,10 +1604,11 @@ void DFAMSynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     {
         const auto t = sequencer.getTick();
         const int dir = sequencer.getDirection();
-        for (int k = 0; k < 3; ++k)
-            uiLanePos[(size_t) k].store(Sequencer::lanePosition(t, juce::roundToInt(fixedLenParams[(size_t) k]->load()), dir), std::memory_order_relaxed);
+        const int rowOfFixed[] = { 0, 1, 3, 2 };   // pitch, vel, pan, prob -> UI rows (prob under velocity)
+        for (int k = 0; k < 4; ++k)
+            uiLanePos[(size_t) rowOfFixed[k]].store(Sequencer::lanePosition(t, juce::roundToInt(fixedLenParams[(size_t) k]->load()), dir), std::memory_order_relaxed);
         for (int l = 0; l < LaneTargets::kNumFreeLanes; ++l)
-            uiLanePos[(size_t) (3 + l)].store(Sequencer::lanePosition(t, laneLen[(size_t) l], dir), std::memory_order_relaxed);
+            uiLanePos[(size_t) (4 + l)].store(Sequencer::lanePosition(t, laneLen[(size_t) l], dir), std::memory_order_relaxed);
     }
     uiRunning.store(sequencer.isRunning(), std::memory_order_relaxed);
 

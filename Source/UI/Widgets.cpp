@@ -697,3 +697,122 @@ void LengthBox::mouseDoubleClick (const juce::MouseEvent&)
 {
     if (attachment != nullptr) attachment->setValueAsCompleteGesture (8.0f);
 }
+
+//==============================================================================
+StepModeRow::StepModeRow (APVTS& state, const juce::String& modePrefix, const juce::String& lengthParamID)
+{
+    if (auto* lp = state.getParameter (lengthParamID))
+    {
+        lengthAttachment = std::make_unique<juce::ParameterAttachment> (*lp, [this] (float v)
+        {
+            length = juce::jlimit (1, kSteps, juce::roundToInt (v));
+            repaint();
+        });
+        lengthAttachment->sendInitialUpdate();
+    }
+    for (int i = 0; i < kSteps; ++i)
+    {
+        params[(size_t) i] = state.getParameter (modePrefix + juce::String (i + 1));
+        jassert (params[(size_t) i] != nullptr);
+        attachments[(size_t) i] = std::make_unique<juce::ParameterAttachment> (*params[(size_t) i], [this, i] (float v)
+        {
+            modes[(size_t) i] = v;
+            repaint();
+        });
+        attachments[(size_t) i]->sendInitialUpdate();
+    }
+    setTooltip ("STEP: click to cycle PLAY > REST (-, the last hit rings on) > TIE (arc, no hit, the pitch moves on) "
+                "> x2 / x3 / x4 (ratchet: repeats inside the step). Right-click = PLAY.");
+}
+
+juce::String StepModeRow::labelFor (int mode, int step)
+{
+    switch (mode)
+    {
+        case 1:  return "-";
+        case 2:  return "~";
+        case 3:  return "x2";
+        case 4:  return "x3";
+        case 5:  return "x4";
+        default: return juce::String (step + 1);
+    }
+}
+
+juce::Rectangle<float> StepModeRow::cellBounds (int step) const
+{
+    const float w = (float) getWidth() / (float) kSteps;
+    return juce::Rectangle<float> (w * (float) step, 0.0f, w, (float) getHeight()).reduced (3.0f, 2.0f);
+}
+
+void StepModeRow::setMode (int step, int mode)
+{
+    if (step < 0 || step >= kSteps) return;
+    attachments[(size_t) step]->setValueAsCompleteGesture ((float) mode);
+}
+
+void StepModeRow::cycleStep (int step)  { if (step >= 0 && step < kSteps) setMode (step, (modeOf (step) + 1) % 6); }
+void StepModeRow::resetStep (int step)  { setMode (step, 0); }
+
+void StepModeRow::setActiveStep (int step)
+{
+    if (step != activeStep) { activeStep = step; repaint(); }
+}
+
+void StepModeRow::mouseDown (const juce::MouseEvent& e)
+{
+    const int step = juce::jlimit (0, kSteps - 1, (int) (e.position.x / ((float) getWidth() / (float) kSteps)));
+    if (e.mods.isPopupMenu()) resetStep (step);
+    else                      cycleStep (step);
+}
+
+void StepModeRow::mouseMove (const juce::MouseEvent& e)
+{
+    const int step = juce::jlimit (0, kSteps - 1, (int) (e.position.x / ((float) getWidth() / (float) kSteps)));
+    if (step != hoverStep) { hoverStep = step; repaint(); }
+}
+
+void StepModeRow::mouseExit (const juce::MouseEvent&)
+{
+    hoverStep = -1;
+    repaint();
+}
+
+void StepModeRow::paint (juce::Graphics& g)
+{
+    for (int i = 0; i < kSteps; ++i)
+    {
+        const bool pastEnd = i >= length;
+        if (pastEnd) g.beginTransparencyLayer (0.35f);
+        auto cell = cellBounds (i);
+        const int mode = modeOf (i);
+        const bool active = i == activeStep, hover = i == hoverStep;
+        auto pill = cell.withSizeKeepingCentre (std::min (cell.getWidth(), 34.0f), std::min (cell.getHeight(), 19.0f));
+
+        if (active)
+        {
+            g.setColour (Theme::accent);
+            g.fillRoundedRectangle (pill, pill.getHeight() * 0.5f);
+        }
+        else if (mode != 0 || hover)
+        {
+            g.setColour (mode != 0 ? Theme::cool.withAlpha (hover ? 0.28f : 0.16f) : Theme::panelHi);
+            g.fillRoundedRectangle (pill, pill.getHeight() * 0.5f);
+        }
+
+        const auto col = active ? Theme::bg : (mode != 0 ? Theme::cool : (hover ? Theme::text : Theme::textDim));
+        g.setColour (col);
+        if (mode == 2)   // TIE: an arc
+        {
+            juce::Path arc;
+            const auto c = pill.getCentre();
+            arc.addCentredArc (c.x, c.y + 3.5f, 8.0f, 6.0f, 0.0f, -1.35f, 1.35f, true);
+            g.strokePath (arc, juce::PathStrokeType (1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        else
+        {
+            g.setFont (Theme::legend (mode == 1 ? 14.0f : 11.0f));
+            g.drawText (labelFor (mode, i), pill.toNearestInt(), juce::Justification::centred, false);
+        }
+        if (pastEnd) g.endTransparencyLayer();
+    }
+}
